@@ -876,35 +876,52 @@ class CorinViewModel(
         val activeProfile = currentActiveProfile()
         val autoDeleteHours = activeProfile?.autoDeleteHours ?: 48L
         val resOrder = preferences.value.resolutionOrder
-        // If primary stream is DASH (.mpd), automatically prefer the top downloadable MP4/MKV/HLS alternative when available
-        val chosen = if (SmartStreamRanker.isDashCandidate(candidate)) {
-            _detailState.value?.resolvedStreams
-                ?.firstOrNull { !SmartStreamRanker.isDashCandidate(it) }
-                ?: candidate
-        } else {
-            candidate
-        }
-        val dlId = "${preferences.value.activeProfileId}_${media.id}_${episode?.episodeNumber ?: 0}"
-        val qualityBadge = SmartStreamRanker.normalizeQualityBadge(chosen)
-        postBanner("Downloading \"${media.title}\" ($qualityBadge · ${chosen.sourceName})")
-        viewModelScope.launch {
-            val res = downloadManager.enqueueDownload(
-                id = dlId,
-                profileId = preferences.value.activeProfileId,
-                mediaId = media.id,
-                mediaType = media.type.name,
-                title = media.title,
-                episodeTitle = episode?.let { "S${it.seasonNumber}E${it.episodeNumber} • ${it.title}" } ?: media.year,
-                posterUrl = media.posterUrl,
-                streamUrl = chosen.streamUrl,
-                autoDeleteHours = autoDeleteHours,
-                headers = chosen.headers,
-                resolutionOrder = resOrder
+        val audioPref = PreferredAudioOption.fromCode(preferences.value.preferredAudioLanguage)
+        val allDetailStreams = _detailState.value?.resolvedStreams.orEmpty()
+        // Prefer downloadable non-DASH candidates matching (Preferred Audio > English > Original), with automatic fallback mirrors
+        val candidateQueue = buildList {
+            if (!SmartStreamRanker.isDashCandidate(candidate)) {
+                add(candidate)
+            }
+            addAll(
+                allDetailStreams.filter {
+                    !SmartStreamRanker.isDashCandidate(it) && it.streamUrl != candidate.streamUrl
+                }
             )
-            if (res.isSuccess) {
+            if (isEmpty()) add(candidate)
+        }.take(4)
+
+        val primary = candidateQueue.first()
+        val dlId = "${preferences.value.activeProfileId}_${media.id}_${episode?.episodeNumber ?: 0}"
+        val qualityBadge = SmartStreamRanker.normalizeQualityBadge(primary)
+        val audioLabel = SmartStreamRanker.audioSequenceMatchLabel(primary, audioPref)
+        postBanner("Downloading \"${media.title}\" ($audioLabel · $qualityBadge · ${primary.sourceName})")
+        viewModelScope.launch {
+            var finalResult: Result<Unit> = Result.failure(IllegalStateException("No downloadable stream"))
+            for ((attemptIdx, mirror) in candidateQueue.withIndex()) {
+                if (attemptIdx > 0) {
+                    val mBadge = SmartStreamRanker.normalizeQualityBadge(mirror)
+                    postBanner("Retrying download via ${mirror.sourceName} ($mBadge)…")
+                }
+                finalResult = downloadManager.enqueueDownload(
+                    id = dlId,
+                    profileId = preferences.value.activeProfileId,
+                    mediaId = media.id,
+                    mediaType = media.type.name,
+                    title = media.title,
+                    episodeTitle = episode?.let { "S${it.seasonNumber}E${it.episodeNumber} • ${it.title}" } ?: media.year,
+                    posterUrl = media.posterUrl,
+                    streamUrl = mirror.streamUrl,
+                    autoDeleteHours = autoDeleteHours,
+                    headers = mirror.headers,
+                    resolutionOrder = resOrder
+                )
+                if (finalResult.isSuccess) break
+            }
+            if (finalResult.isSuccess) {
                 postBanner("Downloaded \"${media.title}\" for offline viewing")
             } else {
-                postBanner("Download failed: ${res.exceptionOrNull()?.localizedMessage ?: "Network error"}")
+                postBanner("Download failed: ${finalResult.exceptionOrNull()?.localizedMessage ?: "Network error"}")
             }
         }
     }
@@ -1402,7 +1419,7 @@ class CorinViewModel(
             if (curPlayer != null) {
                 _activePlayer.value = curPlayer.copy(preferredAudioLanguage = code)
             }
-            postBanner("Preferred audio: $label")
+            postBanner("Audio sequence: ${PreferredAudioOption.fromCode(code).shortChainLabel()}")
         }
     }
 

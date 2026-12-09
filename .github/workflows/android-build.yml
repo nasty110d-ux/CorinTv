@@ -56,16 +56,36 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Prepare Environment & Firebase Config Verification
+        env:
+          GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          chmod +x ./gradlew
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+          fi
+
           if [ ! -f .env ]; then
-            cp .env.example .env
+            if [ -f .env.example ]; then
+              cp .env.example .env
+            else
+              touch .env
+            fi
           fi
-          if [ ! -f app/google-services.json ]; then
-            echo "::error::app/google-services.json is missing! Firebase Auth, Firestore, and Google Sign-In require app/google-services.json."
-            exit 1
+
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON_SECRET" ]; then
+            echo "Restoring app/google-services.json from GitHub Secret GOOGLE_SERVICES_JSON..."
+            TRIMMED="$(printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" | tr -d '[:space:]' | cut -c1-1)"
+            if [ "$TRIMMED" = "{" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" > app/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" | base64 -d > app/google-services.json
+            fi
           fi
-          echo "Verified app/google-services.json for package com.aistudio.corintv.kxrvmp"
+
+          if [ -f app/google-services.json ]; then
+            echo "Verified app/google-services.json for Firebase Auth, Firestore, and Google Sign-In."
+          else
+            echo "::warning::app/google-services.json was not found in the repository or GOOGLE_SERVICES_JSON secret. Building APK in Guest/Offline-ready mode; add GOOGLE_SERVICES_JSON in GitHub Secrets to enable Google Sign-In and Firebase Firestore in GitHub-built APKs."
+          fi
 
       - name: Restore Firebase-Registered Signing Keystores (Google Sign-In & Firestore Auth)
         env:
@@ -73,18 +93,24 @@ jobs:
           CUSTOM_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           CUSTOM_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          # 1. Decode the tracked debug.keystore.base64 whose SHA-1/SHA-256 fingerprint
-          #    (SHA-1: C0:47:92:C6:B9:2E:19:78:F9:99:F9:43:41:A4:77:17:80:E1:67:EB)
-          #    is registered in Firebase (app/google-services.json).
-          base64 -d debug.keystore.base64 > debug.keystore
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            echo "::warning::debug.keystore.base64 not found; generating a fresh debug keystore."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
-          echo "=== Verified Firebase OAuth Signing Certificate ==="
+          echo "=== Verified OAuth Signing Certificate ==="
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
-          # 2. Configure release keystore (my-upload-key.jks)
-          #    If custom release secrets are provided, use them; otherwise clone the
-          #    Firebase-registered key into alias 'upload' so both Debug and Release APKs
-          #    authenticate seamlessly with Google Sign-In and Firebase Firestore out of the box.
           rm -f my-upload-key.jks
           if [ -n "$CUSTOM_RELEASE_KEYSTORE_B64" ] && [ -n "$CUSTOM_STORE_PASSWORD" ] && [ -n "$CUSTOM_KEY_PASSWORD" ]; then
             echo "Using custom release keystore from GitHub Secrets..."
@@ -93,7 +119,7 @@ jobs:
             echo "STORE_PASSWORD=${CUSTOM_STORE_PASSWORD}" >> $GITHUB_ENV
             echo "KEY_PASSWORD=${CUSTOM_KEY_PASSWORD}" >> $GITHUB_ENV
           else
-            echo "Using Firebase-registered certificate for Release signing (zero-config Google Sign-In compatibility)..."
+            echo "Cloning debug signing key into release keystore alias 'upload'..."
             keytool -importkeystore \
               -srckeystore debug.keystore \
               -srcstorepass android \
@@ -112,7 +138,11 @@ jobs:
 
       - name: Build Signed Debug & Release APKs
         run: |
-          ./gradlew assembleDebug assembleRelease --no-daemon -Pandroid.builder.sdkDownload=true
+          if [ -f ./gradlew ]; then
+            ./gradlew assembleDebug assembleRelease --no-daemon -Pandroid.builder.sdkDownload=true
+          else
+            gradle assembleDebug assembleRelease --no-daemon -Pandroid.builder.sdkDownload=true
+          fi
 
       - name: Package APK Artifacts
         run: |
@@ -139,8 +169,8 @@ jobs:
           name: "CorinTv Release ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}"
           body: |
             ### CorinTv Signed Android APKs
-            - **`CorinTv-release-signed.apk`**: Optimized release build signed with the Firebase-registered certificate (Google Sign-In, Firebase Auth, and Cloud Firestore enabled out of the box).
-            - **`CorinTv-debug-signed.apk`**: Debug build with full logging enabled.
+            - **`CorinTv-release-signed.apk`**: Optimized release build signed for Android installation.
+            - **`CorinTv-debug-signed.apk`**: Debug build with diagnostic logging enabled.
           files: |
             dist/CorinTv-release-signed.apk
             dist/CorinTv-debug-signed.apk

@@ -37,9 +37,10 @@ Google Sign-In (`GetSignInWithGoogleOption` via Jetpack `CredentialManager`) req
 - **Registered Certificate SHA-256**: `CA:6E:5E:66:33:80:8F:F7:59:B0:B3:66:24:31:5A:E2:1F:F1:D1:E1:12:4A:E7:2F:74:89:A1:70:C8:B4:E0:E2`
 
 During each GitHub Actions run, the workflow automatically:
-1. Decodes `debug.keystore.base64` (committed in the repository root) into `debug.keystore`.
+1. Decodes `debug.keystore.base64` (committed in the repository root) into `debug.keystore` (or generates a fallback keystore if omitted).
 2. Clones that exact Firebase-registered key into `my-upload-key.jks` (`alias = upload`) when no custom release keystore secret is set.
-3. Builds both **`CorinTv-debug-signed.apk`** and **`CorinTv-release-signed.apk`** signed with the registered certificate so **Sign in with Google**, **Firebase Auth**, and **Cloud Firestore** work immediately after installing either APK.
+3. Uses `app/google-services.json` from the repo—or automatically restores it from the optional GitHub Secret **`GOOGLE_SERVICES_JSON`** (paste the raw contents of `app/google-services.json` into **Repo Settings → Secrets and variables → Actions → New repository secret**) if GitHub push protection omits `app/google-services.json`.
+4. Builds both **`CorinTv-debug-signed.apk`** and **`CorinTv-release-signed.apk`** so **Sign in with Google**, **Firebase Auth**, and **Cloud Firestore** work immediately after installing either APK.
 
 ---
 

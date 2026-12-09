@@ -733,7 +733,7 @@ class MediaCatalogRepository(
                         }
                     }
                 }
-                baseList.take(6)
+                baseList.take(8)
             }
             parentRepos.isNotEmpty() || explicitSubProviders.isNotEmpty() -> {
                 val fromRepos = parentRepos.flatMap { repo ->

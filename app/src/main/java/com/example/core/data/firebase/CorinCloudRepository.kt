@@ -139,14 +139,13 @@ class CorinCloudRepository(
                 mainProfileRef.set(payload).await()
             }
 
-            if (seedDefaultCatalog) {
-                val cinemetaRef = db.collection("users").document(uid)
-                    .collection("sources").document("cinemeta_official")
-                val cinemetaSnap = cinemetaRef.get().await()
-                if (!cinemetaSnap.exists()) {
-                    val payload = mapOf(
+            val starterSources = listOf(
+                Triple(
+                    "cinemeta_official",
+                    "Cinemeta Catalog",
+                    mapOf(
                         "userId" to uid,
-                        "name" to "Cinemeta Official Catalog",
+                        "name" to "Cinemeta Catalog",
                         "sourceType" to SourceType.STREMIO_ADDON.name,
                         "url" to "https://v3-cinemeta.strem.io/manifest.json",
                         "description" to "Built-in Stremio HTTP+JSON movies & series metadata catalog",
@@ -155,7 +154,76 @@ class CorinCloudRepository(
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                    cinemetaRef.set(payload).await()
+                ),
+                Triple(
+                    "starter_nuvio_moviebox",
+                    "MovieBox (Web)",
+                    mapOf(
+                        "userId" to uid,
+                        "name" to "MovieBox (Web)",
+                        "sourceType" to SourceType.REPO_PREVIEW.name,
+                        "url" to "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json#moviebox?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fmoviebox.js",
+                        "description" to "Nuvio • Real-time multi-audio movies, series, anime & Asian dramas",
+                        "enabled" to true,
+                        "priority" to 11L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ),
+                Triple(
+                    "starter_nuvio_castletv",
+                    "Castle TV",
+                    mapOf(
+                        "userId" to uid,
+                        "name" to "Castle TV",
+                        "sourceType" to SourceType.REPO_PREVIEW.name,
+                        "url" to "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json#castle?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fcastle.js",
+                        "description" to "Nuvio • Real-time HD movies, series & multi-audio streams",
+                        "enabled" to true,
+                        "priority" to 12L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ),
+                Triple(
+                    "starter_cs_streamplay",
+                    "StreamPlay",
+                    mapOf(
+                        "userId" to uid,
+                        "name" to "StreamPlay",
+                        "sourceType" to SourceType.REPO_PREVIEW.name,
+                        "url" to "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json#streamplay?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fvidsrc.js",
+                        "description" to "CloudStream • Multi-server 4K/1080p movies, series & anime",
+                        "enabled" to true,
+                        "priority" to 14L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ),
+                Triple(
+                    "starter_nuvio_anivortex",
+                    "AniVortex",
+                    mapOf(
+                        "userId" to uid,
+                        "name" to "AniVortex",
+                        "sourceType" to SourceType.REPO_PREVIEW.name,
+                        "url" to "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json#hianime?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fhianime.js",
+                        "description" to "Nuvio • Fast sub & dub anime streaming & downloads",
+                        "enabled" to true,
+                        "priority" to 16L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            )
+
+            if (seedDefaultCatalog) {
+                starterSources.forEach { (docId, _, payload) ->
+                    val ref = db.collection("users").document(uid).collection("sources").document(docId)
+                    val snap = ref.get().await()
+                    if (!snap.exists()) {
+                        ref.set(payload).await()
+                    }
                 }
             }
             Result.success(Unit)

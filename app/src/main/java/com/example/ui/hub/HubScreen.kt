@@ -258,7 +258,7 @@ fun HubScreen(
                     iconTint = Color(0xFFFF5268),
                     iconBg = Color(0xFF3D131B),
                     title = "Audio & quality",
-                    subtitle = "${audioOption.label} audio · ${resOrder.shortLabel}",
+                    subtitle = "${audioOption.shortChainLabel()} · ${resOrder.shortLabel}",
                     onClick = { showPlayerSettingsDialog = true },
                     testTag = "settings_player_row"
                 )
@@ -511,13 +511,19 @@ fun HubScreen(
                         }
                     }
 
-                    // Preferred Audio Language chips (Default: Original)
+                    // Preferred Audio Language chips (Sequence: Preferred Audio > English > Original)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Preferred audio language",
+                            text = "Preferred audio sequence",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Active fallback sequence: ${audioOption.shortChainLabel()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent
                         )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

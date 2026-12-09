@@ -81,43 +81,55 @@ class ExtensionMarketEngine {
     companion object {
         const val OFFICIAL_ALL_IN_ONE_ID = "corin_official_all_in_one"
         const val OFFICIAL_ALL_IN_ONE_URL = "corin://official/all-in-one"
-        const val DEFAULT_NUVIO_MANIFEST_URL = "https://raw.githubusercontent.com/phisher98/phisher-nuvio-providers/refs/heads/main/manifest.json"
-        const val DEFAULT_CLOUDSTREAM_REPO_URL = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/master/repo.json"
-        private const val NUVIO_RAW_PROVIDERS_BASE = "https://raw.githubusercontent.com/phisher98/phisher-nuvio-providers/refs/heads/main/providers"
+        const val DEFAULT_NUVIO_MANIFEST_URL = "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json"
+        const val SECONDARY_NUVIO_MANIFEST_URL = "https://raw.githubusercontent.com/tapframe/nuvio-providers/refs/heads/main/manifest.json"
+        const val DEFAULT_CLOUDSTREAM_REPO_URL = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json"
+        private const val NUVIO_RAW_PROVIDERS_BASE = "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/providers"
 
         /**
-         * Maps common CloudStream & Nuvio provider names (from cloudstreamrepo.com and nuvioplugin.com)
-         * to live sandboxed Nuvio JS provider scripts so both CloudStream and Nuvio sub-providers resolve real streams!
+         * Maps CloudStream & Nuvio provider names (from cloudstreamrepo.com and nuvioplugin.com)
+         * to live sandboxed Nuvio JS provider scripts so every CloudStream and Nuvio sub-provider resolves real streams & downloads.
          */
         fun resolveBridgedNuvioScriptForProvider(providerName: String): String? {
             val slug = providerName.lowercase().replace(Regex("[^a-z0-9]"), "")
+            if (slug.isBlank()) return null
             val matchedFile = when {
+                slug.contains("castle") -> "castle.js"
+                slug.contains("moviebox") -> "moviebox.js"
+                slug.contains("showbox") -> "showbox.js"
                 slug.contains("hdhub4u") || slug.contains("hdhub") -> "hdhub4u.js"
-                slug.contains("streamplay") || slug.contains("sorastream") -> "streamplay.js"
                 slug.contains("vegamovies") || slug.contains("vega") -> "vegamovies.js"
-                slug.contains("multimovies") -> "multimovies.js"
-                slug.contains("uhdmovies") || slug.contains("4khdhub") -> "uhdmovies.js"
-                slug.contains("showbox") || slug.contains("moviebox") -> "showbox.js"
-                slug.contains("castletv") || slug.contains("castle") -> "castletv.js"
+                slug.contains("4khdhub") -> "4khdhub.js"
+                slug.contains("uhdmovies") || slug.contains("uhd") -> "uhdmovies.js"
+                slug.contains("moviesdrive") || slug.contains("moviedrive") -> "moviesdrive.js"
+                slug.contains("moviesmod") || slug.contains("moviemod") -> "moviesmod.js"
+                slug.contains("movies4u") -> "movies4u.js"
+                slug.contains("movieblast") -> "movieblast.js"
+                slug.contains("allmovieland") -> "allmovieland.js"
+                slug.contains("netmirror") || slug.contains("netflix") -> "netmirror.js"
+                slug.contains("kisskh") || slug.contains("drama") || slug.contains("asian") -> "kisskh.js"
+                slug.contains("onlykdrama") || slug.contains("kdrama") -> "onlykdrama.js"
                 slug.contains("animepahe") -> "animepahe.js"
-                slug.contains("animedekho") || slug.contains("anivortex") || slug.contains("hianime") -> "hianime.js"
-                slug.contains("katmovie") -> "katmoviehd.js"
-                slug.contains("moviesmod") -> "moviesmod.js"
-                slug.contains("topmovies") -> "topmovies.js"
-                slug.contains("bolly4u") -> "bolly4u.js"
-                slug.contains("filmyzilla") || slug.contains("filmywap") -> "filmyzilla.js"
-                slug.contains("autoembed") -> "autoembed.js"
-                slug.contains("vidsrc") -> "vidsrc.js"
-                else -> null
+                slug.contains("anizone") -> "anizone.js"
+                slug.contains("allanime") -> "allanime.js"
+                slug.contains("animedekho") || slug.contains("anivortex") || slug.contains("hianime") || slug.contains("anime") || slug.contains("gogo") -> "hianime.js"
+                slug.contains("videasy") -> "videasy.js"
+                slug.contains("vidlink") -> "vidlink.js"
+                slug.contains("vixsrc") -> "vixsrc.js"
+                slug.contains("vidfast") -> "vidfast.js"
+                slug.contains("torrentio") -> "torrentio.js"
+                slug.contains("streamplay") || slug.contains("sorastream") || slug.contains("vidsrc") || slug.contains("superstream") -> "vidsrc.js"
+                else -> "vidsrc.js"
             }
-            return matchedFile?.let { "$NUVIO_RAW_PROVIDERS_BASE/$it" }
+            return "$NUVIO_RAW_PROVIDERS_BASE/$matchedFile"
         }
 
         fun defaultNuvioBridgeTargets(): List<Pair<String, String>> = listOf(
-            "StreamPlay (Nuvio)" to "$NUVIO_RAW_PROVIDERS_BASE/streamplay.js",
-            "HDHub4u (Nuvio)" to "$NUVIO_RAW_PROVIDERS_BASE/hdhub4u.js",
-            "AutoEmbed (Nuvio)" to "$NUVIO_RAW_PROVIDERS_BASE/autoembed.js",
-            "VidSrc (Nuvio)" to "$NUVIO_RAW_PROVIDERS_BASE/vidsrc.js"
+            "MovieBox (Web)" to "$NUVIO_RAW_PROVIDERS_BASE/moviebox.js",
+            "Castle TV" to "$NUVIO_RAW_PROVIDERS_BASE/castle.js",
+            "StreamPlay" to "$NUVIO_RAW_PROVIDERS_BASE/vidsrc.js",
+            "HDHub4u" to "$NUVIO_RAW_PROVIDERS_BASE/hdhub4u.js",
+            "VidEasy" to "$NUVIO_RAW_PROVIDERS_BASE/videasy.js"
         )
 
         fun isParentRepo(source: MediaSourceDoc): Boolean {
@@ -135,15 +147,59 @@ class ExtensionMarketEngine {
         fun matchesMarketItem(source: MediaSourceDoc, item: MarketExtensionItem): Boolean {
             if (isParentRepo(source)) return false
             if (matchesExactSubProvider(source, item)) return true
-            if (!item.isPlayableNative && source.url.contains("#") &&
-                source.name.equals(item.name, ignoreCase = true)
-            ) {
+            if (source.url.contains("#") && source.name.equals(item.name, ignoreCase = true)) {
                 return true
             }
             return false
         }
 
         fun starterDiscoverExtensions(): List<MarketExtensionItem> = listOf(
+            MarketExtensionItem(
+                id = "starter_cs_moviebox",
+                name = "MovieBox (Web)",
+                engine = MarketEngineType.CLOUDSTREAM,
+                repoName = "cloudstreamrepo.com",
+                repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
+                installUrl = NuvioJsRunner.encodeInstallUrlWithScript(
+                    repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
+                    slug = "moviebox",
+                    scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/moviebox.js"
+                ),
+                sourceType = SourceType.REPO_PREVIEW,
+                languageCode = "MULTI",
+                description = "High-speed global movies, Hindi/English dubs, Asian dramas, and anime with multi-resolution downloads.",
+                categories = listOf("Movies", "TV", "Asian drama"),
+                statusLabel = "Working",
+                version = "4.0",
+                ratingScore = 995,
+                updatedLabel = "live",
+                repoCount = 2,
+                isPlayableNative = true,
+                scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/moviebox.js"
+            ),
+            MarketExtensionItem(
+                id = "starter_cs_castletv",
+                name = "Castle TV",
+                engine = MarketEngineType.CLOUDSTREAM,
+                repoName = "cloudstreamrepo.com",
+                repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
+                installUrl = NuvioJsRunner.encodeInstallUrlWithScript(
+                    repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
+                    slug = "castle",
+                    scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/castle.js"
+                ),
+                sourceType = SourceType.REPO_PREVIEW,
+                languageCode = "MULTI",
+                description = "Movies, series, cartoons, and anime with multi-audio tracks and fast 1080p/720p stream & download links.",
+                categories = listOf("Movies", "TV", "Anime"),
+                statusLabel = "Working",
+                version = "2.5",
+                ratingScore = 985,
+                updatedLabel = "live",
+                repoCount = 2,
+                isPlayableNative = true,
+                scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/castle.js"
+            ),
             MarketExtensionItem(
                 id = "starter_nuvio_streamplay",
                 name = "StreamPlay",
@@ -153,7 +209,7 @@ class ExtensionMarketEngine {
                 installUrl = NuvioJsRunner.encodeInstallUrlWithScript(
                     repoUrl = DEFAULT_NUVIO_MANIFEST_URL,
                     slug = "streamplay",
-                    scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/streamplay.js"
+                    scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/vidsrc.js"
                 ),
                 sourceType = SourceType.REPO_PREVIEW,
                 languageCode = "MULTI",
@@ -161,11 +217,11 @@ class ExtensionMarketEngine {
                 categories = listOf("Movies", "TV", "Anime"),
                 statusLabel = "Working",
                 version = "2.4",
-                ratingScore = 990,
+                ratingScore = 975,
                 updatedLabel = "live",
                 repoCount = 2,
                 isPlayableNative = true,
-                scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/streamplay.js"
+                scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/vidsrc.js"
             ),
             MarketExtensionItem(
                 id = "starter_nuvio_hdhub4u",
@@ -184,57 +240,11 @@ class ExtensionMarketEngine {
                 categories = listOf("Movies", "TV"),
                 statusLabel = "Working",
                 version = "2.2",
-                ratingScore = 975,
-                updatedLabel = "live",
-                repoCount = 2,
-                isPlayableNative = true,
-                scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/hdhub4u.js"
-            ),
-            MarketExtensionItem(
-                id = "starter_cs_castletv",
-                name = "Castle TV",
-                engine = MarketEngineType.CLOUDSTREAM,
-                repoName = "cloudstreamrepo.com",
-                repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
-                installUrl = NuvioJsRunner.encodeInstallUrlWithScript(
-                    repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
-                    slug = "castletv",
-                    scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/castletv.js"
-                ),
-                sourceType = SourceType.REPO_PREVIEW,
-                languageCode = "MULTI",
-                description = "Movies, series, cartoons, and anime with multi-audio tracks and fast HLS/MP4 links.",
-                categories = listOf("Movies", "TV", "Anime"),
-                statusLabel = "Working",
-                version = "1.9",
                 ratingScore = 965,
                 updatedLabel = "live",
                 repoCount = 2,
                 isPlayableNative = true,
-                scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/castletv.js"
-            ),
-            MarketExtensionItem(
-                id = "starter_cs_moviebox",
-                name = "MovieBox (Web)",
-                engine = MarketEngineType.CLOUDSTREAM,
-                repoName = "cloudstreamrepo.com",
-                repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
-                installUrl = NuvioJsRunner.encodeInstallUrlWithScript(
-                    repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
-                    slug = "moviebox",
-                    scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/showbox.js"
-                ),
-                sourceType = SourceType.REPO_PREVIEW,
-                languageCode = "MULTI",
-                description = "High-speed global movies, Asian dramas, and anime with multi-resolution downloads.",
-                categories = listOf("Movies", "TV", "Asian drama"),
-                statusLabel = "Working",
-                version = "2.1",
-                ratingScore = 955,
-                updatedLabel = "live",
-                repoCount = 2,
-                isPlayableNative = true,
-                scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/showbox.js"
+                scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/hdhub4u.js"
             ),
             MarketExtensionItem(
                 id = "starter_nuvio_anivortex",
@@ -253,9 +263,9 @@ class ExtensionMarketEngine {
                 categories = listOf("Anime", "Movies"),
                 statusLabel = "Working",
                 version = "1.8",
-                ratingScore = 950,
+                ratingScore = 955,
                 updatedLabel = "live",
-                repoCount = 1,
+                repoCount = 2,
                 isPlayableNative = true,
                 scriptUrl = "$NUVIO_RAW_PROVIDERS_BASE/hianime.js"
             ),

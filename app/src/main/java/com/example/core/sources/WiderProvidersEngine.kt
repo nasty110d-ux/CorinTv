@@ -46,10 +46,10 @@ class WiderProvidersEngine {
 
     companion object {
         val SHORT_CODES: Map<String, Pair<String, String>> = mapOf(
-            "nuvio" to ("NuvioPlugin Directory" to "https://raw.githubusercontent.com/phisher98/phisher-nuvio-providers/refs/heads/main/manifest.json"),
+            "nuvio" to ("NuvioPlugin Directory" to "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json"),
             "nuvioplugin" to ("NuvioPlugin Directory" to "https://nuvioplugin.com/"),
             "nuvioplugin.com" to ("NuvioPlugin Directory" to "https://nuvioplugin.com/"),
-            "cloudstream" to ("CloudStreamRepo Directory" to "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/master/repo.json"),
+            "cloudstream" to ("CloudStreamRepo Directory" to "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json"),
             "cloudstreamrepo" to ("CloudStreamRepo Directory" to "https://cloudstreamrepo.com/"),
             "cloudstreamrepo.com" to ("CloudStreamRepo Directory" to "https://cloudstreamrepo.com/"),
             "cinemeta" to ("Cinemeta Catalog" to "https://v3-cinemeta.strem.io/manifest.json"),

@@ -23,26 +23,50 @@ enum class PreferredAudioOption(
     val isoCodes: List<String>,
     val matchKeywords: List<String>
 ) {
-    ORIGINAL("original", "Original", null, emptyList(), emptyList()),
-    EN("en", "English", "en", listOf("en", "eng", "en-us", "en-gb"), listOf("english", "eng", "[en]", "(en)", " en ", "en-us", "en-gb")),
     HI("hi", "Hindi", "hi", listOf("hi", "hin", "hi-in"), listOf("hindi", "hin", "bollywood", "[hi]", "(hi)", " hi ")),
-    JA("ja", "Japanese", "ja", listOf("ja", "jpn", "jp"), listOf("japanese", "jpn", "jap", "[ja]", "(ja)", " jp ")),
-    KO("ko", "Korean", "ko", listOf("ko", "kor", "kr"), listOf("korean", "kor", "[ko]", "(ko)", " kr ")),
-    ES("es", "Spanish", "es", listOf("es", "spa", "es-419", "es-es"), listOf("spanish", "espanol", "español", "latino", "castellano", "spa")),
+    EN("en", "English", "en", listOf("en", "eng", "en-us", "en-gb"), listOf("english", "eng", "[en]", "(en)", " en ", "en-us", "en-gb")),
+    DUAL("dual", "Dual Audio", null, listOf("hi", "hin", "en", "eng"), listOf("dual audio", "dual-audio", "multi audio", "multi-audio", "dual")),
+    ORIGINAL("original", "Original", null, emptyList(), listOf("original", "orig", "multi", "default", "und")),
     TA("ta", "Tamil", "ta", listOf("ta", "tam", "ta-in"), listOf("tamil", "tam", "[ta]", "(ta)")),
     TE("te", "Telugu", "te", listOf("te", "tel", "te-in"), listOf("telugu", "tel", "[te]", "(te)")),
-    DUAL("dual", "Dual Audio", null, listOf("hi", "hin", "en", "eng"), listOf("dual audio", "dual-audio", "multi audio", "multi-audio", "dual"));
+    JA("ja", "Japanese", "ja", listOf("ja", "jpn", "jp"), listOf("japanese", "jpn", "jap", "[ja]", "(ja)", " jp ")),
+    KO("ko", "Korean", "ko", listOf("ko", "kor", "kr"), listOf("korean", "kor", "[ko]", "(ko)", " kr ")),
+    ES("es", "Spanish", "es", listOf("es", "spa", "es-419", "es-es"), listOf("spanish", "espanol", "español", "latino", "castellano", "spa"));
+
+    /**
+     * Human-readable fallback sequence chain: (Preferred Audio > English > Original)
+     */
+    fun priorityChainLabel(): String = when (this) {
+        ORIGINAL -> "Original → English"
+        EN -> "English → Original"
+        else -> "$label → English → Original"
+    }
+
+    fun shortChainLabel(): String = when (this) {
+        ORIGINAL -> "Original > English"
+        EN -> "English > Original"
+        else -> "$label > English > Original"
+    }
+
+    /**
+     * Ordered ISO language codes following (Preferred Audio > English > Original) for Media3 ExoPlayer and HLS selection.
+     */
+    fun orderedFallbackIsoCodes(): List<String> = when (this) {
+        ORIGINAL -> (listOf("orig", "und", "mul") + EN.isoCodes).distinct()
+        EN -> (EN.isoCodes + listOf("orig", "und", "mul")).distinct()
+        else -> (isoCodes + EN.isoCodes + listOf("orig", "und", "mul")).distinct()
+    }
 
     companion object {
         fun fromCode(raw: String?): PreferredAudioOption =
-            entries.firstOrNull { it.code.equals(raw, ignoreCase = true) } ?: ORIGINAL
+            entries.firstOrNull { it.code.equals(raw, ignoreCase = true) } ?: HI
     }
 }
 
 /**
- * Ranks stream candidates intelligently across ALL available resolutions (240p through 4K & 8K) using:
+ * Ranks stream candidates for BOTH streaming and downloading across ALL available resolutions (240p through 4K & 8K) using:
  * 1. Stream health (healthy streams before failed/broken streams)
- * 2. Preferred Audio language match (Original, English, Hindi, Japanese, Korean, Spanish, Tamil, Telugu, Dual Audio)
+ * 2. Strict 3-tier Audio Fallback Sequence: (Preferred Audio > English > Original)
  * 3. Unrestricted resolution order (High to Low: 8K -> 4K -> 1440p -> 1080p -> 720p -> 480p -> 360p, or Low to High)
  * 4. Lowest latency tie-breaker
  */
@@ -66,7 +90,6 @@ object SmartStreamRanker {
 
     fun detectResolutionHeight(text: String, url: String = ""): Int {
         val hay = "$text $url".lowercase()
-        // Explicit numeric pixel heights ALWAYS take precedence over brand names (e.g., "1080p • 4KHDHub")
         return when {
             RE_4320.containsMatchIn(hay) -> 4320
             RE_2160.containsMatchIn(hay) -> 2160
@@ -121,9 +144,78 @@ object SmartStreamRanker {
     }
 
     fun matchesPreferredAudio(candidate: StreamCandidate, option: PreferredAudioOption): Boolean {
-        if (option == PreferredAudioOption.ORIGINAL) return false
         val hay = " ${candidate.language} ${candidate.title} ${candidate.sourceName} ".lowercase()
-        return option.matchKeywords.any { kw -> hay.contains(kw) }
+        if (option == PreferredAudioOption.ORIGINAL) {
+            return isOriginalOrMultiAudio(candidate)
+        }
+        return option.matchKeywords.any { kw -> hay.contains(kw) } ||
+            option.isoCodes.any { iso -> candidate.language.equals(iso, ignoreCase = true) }
+    }
+
+    fun isOriginalOrMultiAudio(candidate: StreamCandidate): Boolean {
+        val lang = candidate.language.trim().lowercase()
+        if (lang.isBlank() || lang == "original" || lang == "multi-audio" || lang == "multi" || lang == "default" || lang == "und") {
+            return true
+        }
+        val hay = " ${candidate.language} ${candidate.title} ".lowercase()
+        return hay.contains("original") || hay.contains("multi-audio") || hay.contains("multi audio")
+    }
+
+    /**
+     * Evaluates a stream candidate against the strict 3-step sequence:
+     * Tier 0 = Preferred Audio
+     * Tier 1 = English (fallback when Preferred Audio is not found)
+     * Tier 2 = Original / Multi-Audio (fallback when neither Preferred nor English is explicitly tagged)
+     * Tier 3 = Other non-matching audio language
+     */
+    fun audioSequenceTier(candidate: StreamCandidate, preferred: PreferredAudioOption): Int {
+        return when (preferred) {
+            PreferredAudioOption.ORIGINAL -> when {
+                isOriginalOrMultiAudio(candidate) -> 0
+                matchesPreferredAudio(candidate, PreferredAudioOption.EN) ||
+                    matchesPreferredAudio(candidate, PreferredAudioOption.DUAL) -> 1
+                else -> 2
+            }
+            PreferredAudioOption.EN -> when {
+                matchesPreferredAudio(candidate, PreferredAudioOption.EN) ||
+                    matchesPreferredAudio(candidate, PreferredAudioOption.DUAL) -> 0
+                isOriginalOrMultiAudio(candidate) -> 1
+                else -> 2
+            }
+            else -> when {
+                matchesPreferredAudio(candidate, preferred) ||
+                    (preferred == PreferredAudioOption.HI && matchesPreferredAudio(candidate, PreferredAudioOption.DUAL)) -> 0
+                matchesPreferredAudio(candidate, PreferredAudioOption.EN) ||
+                    matchesPreferredAudio(candidate, PreferredAudioOption.DUAL) -> 1
+                isOriginalOrMultiAudio(candidate) -> 2
+                else -> 3
+            }
+        }
+    }
+
+    /**
+     * Returns a user-friendly label describing how this candidate matched the (Preferred Audio > English > Original) sequence.
+     */
+    fun audioSequenceMatchLabel(candidate: StreamCandidate, preferred: PreferredAudioOption): String {
+        val tier = audioSequenceTier(candidate, preferred)
+        return when (preferred) {
+            PreferredAudioOption.ORIGINAL -> when (tier) {
+                0 -> "Original"
+                1 -> "English"
+                else -> candidate.language.ifBlank { "Original" }
+            }
+            PreferredAudioOption.EN -> when (tier) {
+                0 -> "English (Preferred)"
+                1 -> "Original"
+                else -> candidate.language.ifBlank { "Original" }
+            }
+            else -> when (tier) {
+                0 -> "${preferred.label} (Preferred)"
+                1 -> "English (Fallback)"
+                2 -> "Original"
+                else -> candidate.language.ifBlank { "Original" }
+            }
+        }
     }
 
     fun rankCandidates(
@@ -140,13 +232,11 @@ object SmartStreamRanker {
                 return@Comparator if (a.isHealthy) -1 else 1
             }
 
-            // 2. Preferred Audio language match first (when not Original)
-            if (audioPref != PreferredAudioOption.ORIGINAL) {
-                val matchA = matchesPreferredAudio(a, audioPref)
-                val matchB = matchesPreferredAudio(b, audioPref)
-                if (matchA != matchB) {
-                    return@Comparator if (matchA) -1 else 1
-                }
+            // 2. Strict 3-step Audio Fallback Sequence: (Preferred Audio > English > Original)
+            val tierA = audioSequenceTier(a, audioPref)
+            val tierB = audioSequenceTier(b, audioPref)
+            if (tierA != tierB) {
+                return@Comparator tierA.compareTo(tierB)
             }
 
             // 3. Unrestricted resolution priority: High->Low (8K -> 4K -> 1440p -> 1080p -> 720p -> 480p -> 360p) or Low->High

@@ -133,7 +133,12 @@ class LocalGuestStore(
                 )
             )
         }
-        if (seedDefaultCatalog && dao.getSource("cinemeta_official") == null) {
+        val starterMovieBoxUrl = "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json#moviebox?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fmoviebox.js"
+        val starterCastleUrl = "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json#castle?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fcastle.js"
+        val starterStreamPlayUrl = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json#streamplay?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fvidsrc.js"
+        val starterAniVortexUrl = "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json#hianime?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fhianime.js"
+
+        if (seedDefaultCatalog || dao.getSource("cinemeta_official") == null || dao.getSource("starter_nuvio_moviebox") == null) {
             val defaultEntities = listOf(
                 LocalSourceEntity(
                     id = "cinemeta_official",
@@ -147,24 +152,24 @@ class LocalGuestStore(
                     updatedAtMs = now
                 ),
                 LocalSourceEntity(
-                    id = "starter_nuvio_castletv",
-                    name = "Castle TV",
+                    id = "starter_nuvio_moviebox",
+                    name = "MovieBox (Web)",
                     sourceType = SourceType.REPO_PREVIEW.name,
-                    url = "https://raw.githubusercontent.com/tapframe/nuvio-providers/refs/heads/main/manifest.json#castletv?script=https%3A%2F%2Fraw.githubusercontent.com%2Ftapframe%2Fnuvio-providers%2Frefs%2Fheads%2Fmain%2Fproviders%2Fcastletv.js",
-                    description = "Nuvio • Direct HD movies, series & live streams",
+                    url = starterMovieBoxUrl,
+                    description = "Nuvio • Real-time multi-audio movies, series, anime & Asian dramas",
                     enabled = true,
-                    priority = 12L,
+                    priority = 11L,
                     createdAtMs = now,
                     updatedAtMs = now
                 ),
                 LocalSourceEntity(
-                    id = "starter_nuvio_moviebox",
-                    name = "MovieBox (Web)",
+                    id = "starter_nuvio_castletv",
+                    name = "Castle TV",
                     sourceType = SourceType.REPO_PREVIEW.name,
-                    url = "https://raw.githubusercontent.com/tapframe/nuvio-providers/refs/heads/main/manifest.json#moviebox?script=https%3A%2F%2Fraw.githubusercontent.com%2Ftapframe%2Fnuvio-providers%2Frefs%2Fheads%2Fmain%2Fproviders%2Fmoviebox.js",
-                    description = "Nuvio • Multi-audio movies, series & Asian dramas",
+                    url = starterCastleUrl,
+                    description = "Nuvio • Real-time HD movies, series & multi-audio streams",
                     enabled = true,
-                    priority = 14L,
+                    priority = 12L,
                     createdAtMs = now,
                     updatedAtMs = now
                 ),
@@ -172,10 +177,10 @@ class LocalGuestStore(
                     id = "starter_cs_streamplay",
                     name = "StreamPlay",
                     sourceType = SourceType.REPO_PREVIEW.name,
-                    url = "https://raw.githubusercontent.com/Phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json#streamplay?script=https%3A%2F%2Fraw.githubusercontent.com%2Ftapframe%2Fnuvio-providers%2Frefs%2Fheads%2Fmain%2Fproviders%2Fvidsrc.js",
+                    url = starterStreamPlayUrl,
                     description = "CloudStream • Multi-server 4K/1080p movies, series & anime",
                     enabled = true,
-                    priority = 16L,
+                    priority = 14L,
                     createdAtMs = now,
                     updatedAtMs = now
                 ),
@@ -183,17 +188,18 @@ class LocalGuestStore(
                     id = "starter_nuvio_anivortex",
                     name = "AniVortex",
                     sourceType = SourceType.REPO_PREVIEW.name,
-                    url = "https://raw.githubusercontent.com/tapframe/nuvio-providers/refs/heads/main/manifest.json#anivortex?script=https%3A%2F%2Fraw.githubusercontent.com%2Ftapframe%2Fnuvio-providers%2Frefs%2Fheads%2Fmain%2Fproviders%2Fanivortex.js",
+                    url = starterAniVortexUrl,
                     description = "Nuvio • Fast sub & dub anime streaming & downloads",
                     enabled = true,
-                    priority = 18L,
+                    priority = 16L,
                     createdAtMs = now,
                     updatedAtMs = now
                 )
             )
             defaultEntities.forEach { entity ->
-                if (dao.getSource(entity.id) == null) {
-                    dao.upsertSource(entity)
+                val existing = dao.getSource(entity.id)
+                if (existing == null || existing.url.contains("tapframe/nuvio-providers") || existing.url.contains("castletv.js")) {
+                    dao.upsertSource(entity.copy(enabled = existing?.enabled ?: true))
                 }
             }
         }

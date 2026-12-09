@@ -567,6 +567,7 @@ private fun CorinMainShell(
                         customCollections = preferences.customCollections,
                         isDownloadedOffline = offlineMatch != null,
                         resolutionOrder = preferences.resolutionOrder,
+                        preferredAudioLanguage = preferences.preferredAudioLanguage,
                         onBack = { viewModel.closeDetail() },
                         onSelectEpisode = { viewModel.selectEpisodeInDetail(it) },
                         onPlayStream = { media, ep, candidates ->
@@ -584,6 +585,7 @@ private fun CorinMainShell(
                             viewModel.enqueueOfflineDownload(media, ep, candidate)
                         },
                         onToggleResolutionOrder = { viewModel.setResolutionOrder(it) },
+                        onChangePreferredAudio = { viewModel.setPreferredAudioLanguage(it) },
                         onSaveToWatchlist = { media, status, fav, watched ->
                             viewModel.saveToWatchlist(media, status, fav, watched)
                         },

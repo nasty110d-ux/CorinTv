@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -74,6 +76,7 @@ import com.example.core.model.EpisodeItem
 import com.example.core.model.StreamCandidate
 import com.example.core.model.TrackingStatus
 import com.example.core.model.WatchlistItemDoc
+import com.example.core.sources.PreferredAudioOption
 import com.example.core.sources.ResolutionOrder
 import com.example.core.sources.SmartStreamRanker
 import com.example.ui.DetailUiState
@@ -84,6 +87,7 @@ import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.theme.YumeiroGold
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(
     state: DetailUiState,
@@ -91,6 +95,7 @@ fun DetailScreen(
     customCollections: Map<String, Set<String>>,
     isDownloadedOffline: Boolean,
     resolutionOrder: String,
+    preferredAudioLanguage: String = "hi",
     onBack: () -> Unit,
     onSelectEpisode: (EpisodeItem) -> Unit,
     onPlayStream: (CanonicalMedia, EpisodeItem?, List<StreamCandidate>) -> Unit,
@@ -98,6 +103,7 @@ fun DetailScreen(
     onPlayCustomUrl: (CanonicalMedia, EpisodeItem?, String) -> Unit,
     onDownloadStream: (CanonicalMedia, EpisodeItem?, StreamCandidate) -> Unit,
     onToggleResolutionOrder: (String) -> Unit,
+    onChangePreferredAudio: (String) -> Unit = {},
     onSaveToWatchlist: (CanonicalMedia, TrackingStatus, Boolean, Int) -> Unit,
     onRemoveFromWatchlist: (String) -> Unit,
     onToggleCollection: (collectionName: String, mediaId: String) -> Unit,
@@ -117,6 +123,9 @@ fun DetailScreen(
     var showDirectUrlDialog by remember { mutableStateOf(false) }
     var showCollectionDialog by remember { mutableStateOf(false) }
     var showDownloadPickerDialog by remember { mutableStateOf(false) }
+    var showAudioSequenceDialog by remember { mutableStateOf(false) }
+    var selectedSourceFilter by remember(media.id) { mutableStateOf("All Sources") }
+    var selectedResolutionFilter by remember(media.id) { mutableStateOf("All") }
     var selectedSeason by remember(media.id) {
         mutableStateOf(media.episodes.firstOrNull()?.seasonNumber ?: 1)
     }
@@ -133,8 +142,28 @@ fun DetailScreen(
         if (oldestFirst) list.sortedBy { it.episodeNumber } else list.sortedByDescending { it.episodeNumber }
     }
 
-    val primaryStream = state.resolvedStreams.firstOrNull()
+    val audioPref = remember(preferredAudioLanguage) {
+        PreferredAudioOption.fromCode(preferredAudioLanguage)
+    }
     val currentOrder = ResolutionOrder.fromKey(resolutionOrder)
+
+    val availableSourceNames = remember(state.resolvedStreams) {
+        listOf("All Sources") + state.resolvedStreams.map { it.sourceName }.filter { it.isNotBlank() }.distinct()
+    }
+    val availableResolutionBadges = remember(state.resolvedStreams) {
+        listOf("All") + state.resolvedStreams.map { SmartStreamRanker.normalizeQualityBadge(it) }.distinct()
+    }
+
+    val filteredStreams = remember(state.resolvedStreams, selectedSourceFilter, selectedResolutionFilter) {
+        val matching = state.resolvedStreams.filter { cand ->
+            val srcMatch = selectedSourceFilter == "All Sources" || cand.sourceName.equals(selectedSourceFilter, ignoreCase = true)
+            val resMatch = selectedResolutionFilter == "All" || SmartStreamRanker.normalizeQualityBadge(cand).equals(selectedResolutionFilter, ignoreCase = true)
+            srcMatch && resMatch
+        }
+        matching.ifEmpty { state.resolvedStreams }
+    }
+
+    val primaryStream = filteredStreams.firstOrNull() ?: state.resolvedStreams.firstOrNull()
 
     val listState = rememberLazyListState()
     val context = LocalContext.current
@@ -317,7 +346,8 @@ fun DetailScreen(
                     Button(
                         onClick = {
                             if (state.resolvedStreams.isNotEmpty()) {
-                                onPlayStream(media, state.selectedEpisode, state.resolvedStreams)
+                                val orderedForPlay = filteredStreams + state.resolvedStreams.filterNot { it in filteredStreams }
+                                onPlayStream(media, state.selectedEpisode, orderedForPlay)
                             } else if (isDownloadedOffline) {
                                 onPlayOffline()
                             } else if (!media.directStreamUrl.isNullOrBlank()) {
@@ -337,13 +367,18 @@ fun DetailScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = when {
-                                primaryStream != null -> "Play"
+                                primaryStream != null -> {
+                                    val badge = SmartStreamRanker.normalizeQualityBadge(primaryStream)
+                                    "Play · ${primaryStream.sourceName} · $badge"
+                                }
                                 isDownloadedOffline -> "Play Offline"
-                                state.isResolvingStreams -> "Play"
+                                state.isResolvingStreams -> "Resolving Streams…"
                                 else -> "Retry Stream"
                             },
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (state.isResolvingStreams) {
                             Spacer(modifier = Modifier.width(10.dp))
@@ -402,8 +437,7 @@ fun DetailScreen(
                         Surface(
                             onClick = {
                                 when {
-                                    state.resolvedStreams.size > 1 -> showDownloadPickerDialog = true
-                                    primaryStream != null -> onDownloadStream(media, state.selectedEpisode, primaryStream)
+                                    state.resolvedStreams.isNotEmpty() -> showDownloadPickerDialog = true
                                     else -> onRetryResolveStreams()
                                 }
                             },
@@ -488,105 +522,218 @@ fun DetailScreen(
                         }
                     }
 
-                    // Available stream sources + quick High -> Low / Low -> High toggle
+                    // Clean Stream & Download Control Hub: Audio Sequence (Preferred > English > Original), Source Switch, Resolution Switch
                     if (state.resolvedStreams.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = ObsidianSurface.copy(alpha = 0.92f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
                         ) {
-                            Text(
-                                text = "${state.resolvedStreams.size} streams ready (up to 4K / 8K)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TextSecondaryDark
-                            )
-                            Surface(
-                                onClick = {
-                                    val next = if (currentOrder == ResolutionOrder.HIGH_TO_LOW) {
-                                        ResolutionOrder.LOW_TO_HIGH
-                                    } else {
-                                        ResolutionOrder.HIGH_TO_LOW
-                                    }
-                                    onToggleResolutionOrder(next.key)
-                                },
-                                shape = RoundedCornerShape(50),
-                                color = ObsidianSurfaceElevated,
-                                modifier = Modifier.testTag("detail_resolution_order_toggle")
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                // Header + Audio Sequence Pill + Resolution Order Pill
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SwapVert,
-                                        contentDescription = "Toggle quality order",
-                                        tint = accent,
-                                        modifier = Modifier.size(15.dp)
-                                    )
                                     Text(
-                                        text = currentOrder.shortLabel,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = "${filteredStreams.size} of ${state.resolvedStreams.size} streams ready",
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
-                                        color = accent
+                                        color = Color.White
                                     )
-                                }
-                            }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(state.resolvedStreams, key = { it.id }) { cand ->
-                                val badge = SmartStreamRanker.normalizeQualityBadge(cand)
-                                Surface(
-                                    onClick = {
-                                        val ordered = listOf(cand) + state.resolvedStreams.filter { it.id != cand.id }
-                                        onPlayStream(media, state.selectedEpisode, ordered)
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = ObsidianSurface,
-                                    modifier = Modifier.border(
-                                        1.dp,
-                                        accent.copy(alpha = 0.35f),
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    Surface(
+                                        onClick = {
+                                            val next = if (currentOrder == ResolutionOrder.HIGH_TO_LOW) {
+                                                ResolutionOrder.LOW_TO_HIGH
+                                            } else {
+                                                ResolutionOrder.HIGH_TO_LOW
+                                            }
+                                            onToggleResolutionOrder(next.key)
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = ObsidianSurfaceElevated,
+                                        modifier = Modifier.testTag("detail_resolution_order_toggle")
                                     ) {
-                                        Text(
-                                            text = badge,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = accent
-                                        )
-                                        Text(
-                                            text = cand.sourceName,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White,
-                                            maxLines = 1
-                                        )
-                                        if (cand.language.isNotBlank()) {
-                                            Text(
-                                                text = "· ${cand.language}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = TextSecondaryDark,
-                                                maxLines = 1
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onDownloadStream(media, state.selectedEpisode, cand) },
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .testTag("detail_stream_download_${cand.id}")
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Download,
-                                                contentDescription = "Download $badge from ${cand.sourceName}",
+                                                imageVector = Icons.Rounded.SwapVert,
+                                                contentDescription = "Toggle quality order",
                                                 tint = accent,
-                                                modifier = Modifier.size(16.dp)
+                                                modifier = Modifier.size(15.dp)
                                             )
+                                            Text(
+                                                text = currentOrder.shortLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = accent
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Audio Sequence Switch Pill: e.g. "Audio: Hindi > English > Original ▾"
+                                Surface(
+                                    onClick = { showAudioSequenceDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ObsidianSurfaceElevated,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_audio_sequence_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Preferred Audio Sequence",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondaryDark
+                                            )
+                                            Text(
+                                                text = audioPref.shortChainLabel(),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = accent
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = accent.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "Change ▾",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = accent,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Source Switch Row
+                                if (availableSourceNames.size > 1) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(availableSourceNames) { srcName ->
+                                            val selected = selectedSourceFilter == srcName
+                                            Surface(
+                                                onClick = { selectedSourceFilter = srcName },
+                                                shape = RoundedCornerShape(50),
+                                                color = if (selected) Color.White else ObsidianSurfaceElevated
+                                            ) {
+                                                Text(
+                                                    text = srcName,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) ObsidianCanvas else Color.White,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Resolution Switch Row
+                                if (availableResolutionBadges.size > 1) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(availableResolutionBadges) { resBadge ->
+                                            val selected = selectedResolutionFilter == resBadge
+                                            Surface(
+                                                onClick = { selectedResolutionFilter = resBadge },
+                                                shape = RoundedCornerShape(50),
+                                                color = if (selected) accent else ObsidianSurfaceElevated
+                                            ) {
+                                                Text(
+                                                    text = resBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) onAccent else Color.White,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Stream & Download Candidate Cards
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(filteredStreams, key = { it.id }) { cand ->
+                                        val badge = SmartStreamRanker.normalizeQualityBadge(cand)
+                                        val audioTierLabel = SmartStreamRanker.audioSequenceMatchLabel(cand, audioPref)
+                                        Surface(
+                                            onClick = {
+                                                val ordered = listOf(cand) + state.resolvedStreams.filter { it.id != cand.id }
+                                                onPlayStream(media, state.selectedEpisode, ordered)
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = ObsidianSurfaceElevated,
+                                            modifier = Modifier.border(
+                                                1.dp,
+                                                accent.copy(alpha = 0.35f),
+                                                RoundedCornerShape(14.dp)
+                                            )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = accent.copy(alpha = 0.18f)
+                                                ) {
+                                                    Text(
+                                                        text = badge,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = accent,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                                Column {
+                                                    Text(
+                                                        text = cand.sourceName,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        text = audioTierLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = TextSecondaryDark,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { onDownloadStream(media, state.selectedEpisode, cand) },
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .testTag("detail_stream_download_${cand.id}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Download,
+                                                        contentDescription = "Download $badge from ${cand.sourceName}",
+                                                        tint = accent,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -886,64 +1033,213 @@ fun DetailScreen(
         )
     }
 
+    if (showAudioSequenceDialog) {
+        AlertDialog(
+            onDismissRequest = { showAudioSequenceDialog = false },
+            title = { Text("Preferred Audio Sequence", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ObsidianSurfaceElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Active Fallback Sequence",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondaryDark
+                            )
+                            Text(
+                                text = audioPref.shortChainLabel(),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = accent
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Select your primary language. Streams and downloads automatically follow (Preferred Audio > English > Original).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondaryDark
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PreferredAudioOption.entries.forEach { opt ->
+                            val selected = opt == audioPref
+                            Surface(
+                                onClick = {
+                                    onChangePreferredAudio(opt.code)
+                                    showAudioSequenceDialog = false
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) accent else ObsidianSurfaceElevated
+                            ) {
+                                Text(
+                                    text = opt.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) onAccent else Color.White,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAudioSequenceDialog = false }) { Text("Done") }
+            }
+        )
+    }
+
     if (showDownloadPickerDialog && state.resolvedStreams.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showDownloadPickerDialog = false },
-            title = { Text("Choose quality to download", fontWeight = FontWeight.Bold) },
+            title = { Text("Download: Audio, Resolution & Source", fontWeight = FontWeight.Bold) },
             text = {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.heightIn(max = 360.dp)
-                ) {
-                    items(state.resolvedStreams, key = { "dl_pick_${it.id}" }) { cand ->
-                        val badge = SmartStreamRanker.normalizeQualityBadge(cand)
-                        val isDash = SmartStreamRanker.isDashCandidate(cand)
-                        Surface(
-                            onClick = {
-                                showDownloadPickerDialog = false
-                                onDownloadStream(media, state.selectedEpisode, cand)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = ObsidianSurfaceElevated,
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // 1. Audio Sequence Switcher inside Download Picker
+                    Surface(
+                        onClick = { showAudioSequenceDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = ObsidianSurfaceElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("download_picker_item_${cand.id}")
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(
-                                        text = "${cand.sourceName} · ${cand.language}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = if (isDash) "DASH (auto-falls back to HLS/MP4 if available)" else cand.title.ifBlank { "Direct / HLS stream" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondaryDark,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Audio Sequence",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondaryDark
+                                )
+                                Text(
+                                    text = audioPref.shortChainLabel(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = accent
+                                )
+                            }
+                            Text(
+                                text = "Switch ▾",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = accent
+                            )
+                        }
+                    }
+
+                    // 2. Source Filter inside Download Picker
+                    if (availableSourceNames.size > 1) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(availableSourceNames) { srcName ->
+                                val selected = selectedSourceFilter == srcName
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = accent.copy(alpha = 0.18f)
+                                    onClick = { selectedSourceFilter = srcName },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) Color.White else ObsidianSurfaceElevated
                                 ) {
                                     Text(
-                                        text = badge,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = accent,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        text = srcName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) ObsidianCanvas else Color.White,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Resolution Filter inside Download Picker
+                    if (availableResolutionBadges.size > 1) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(availableResolutionBadges) { resBadge ->
+                                val selected = selectedResolutionFilter == resBadge
+                                Surface(
+                                    onClick = { selectedResolutionFilter = resBadge },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) accent else ObsidianSurfaceElevated
+                                ) {
+                                    Text(
+                                        text = resBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) onAccent else Color.White,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Ranked Downloadable Streams
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.heightIn(max = 300.dp)
+                    ) {
+                        items(filteredStreams, key = { "dl_pick_${it.id}" }) { cand ->
+                            val badge = SmartStreamRanker.normalizeQualityBadge(cand)
+                            val isDash = SmartStreamRanker.isDashCandidate(cand)
+                            val audioMatch = SmartStreamRanker.audioSequenceMatchLabel(cand, audioPref)
+                            Surface(
+                                onClick = {
+                                    showDownloadPickerDialog = false
+                                    onDownloadStream(media, state.selectedEpisode, cand)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = ObsidianSurfaceElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("download_picker_item_${cand.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "${cand.sourceName} · $audioMatch",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (isDash) "DASH (auto-falls back to HLS/MP4)" else cand.title.ifBlank { "Direct / HLS stream" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondaryDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = accent.copy(alpha = 0.18f)
+                                    ) {
+                                        Text(
+                                            text = badge,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = accent,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

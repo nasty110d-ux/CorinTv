@@ -769,33 +769,41 @@ fun CinemaPlayerScreen(
                                         )
                                     }
                                 }
-                                if (state.audioTracks.size > 1 || request.candidates.map { it.language }.distinct().size > 1) {
+                                Surface(
+                                    onClick = { drawerTab = PlayerDrawerTab.AUDIO },
+                                    shape = RoundedCornerShape(50),
+                                    color = Color.White.copy(alpha = 0.12f),
+                                    modifier = Modifier.testTag("player_topbar_audio_pill")
+                                ) {
+                                    val activeAudio = state.audioTracks.firstOrNull { it.selected }?.language
+                                        ?: request.candidates.getOrNull(state.activeCandidateIndex)?.language
+                                        ?: PreferredAudioOption.fromCode(preferredAudioLanguage).label
+                                    Text(
+                                        text = "Audio: $activeAudio ▾",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White.copy(alpha = 0.92f),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                                val activeSourceName = request.candidates.getOrNull(state.activeCandidateIndex)?.sourceName
+                                if (!activeSourceName.isNullOrBlank()) {
                                     Surface(
-                                        onClick = { drawerTab = PlayerDrawerTab.AUDIO },
+                                        onClick = { drawerTab = PlayerDrawerTab.QUALITY },
                                         shape = RoundedCornerShape(50),
                                         color = Color.White.copy(alpha = 0.12f),
-                                        modifier = Modifier.testTag("player_topbar_audio_pill")
+                                        modifier = Modifier.testTag("player_topbar_source_pill")
                                     ) {
-                                        val activeAudio = state.audioTracks.firstOrNull { it.selected }?.language
-                                            ?: request.candidates.getOrNull(state.activeCandidateIndex)?.language
-                                            ?: "Audio"
                                         Text(
-                                            text = "$activeAudio ▾",
+                                            text = "$activeSourceName ▾",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color.White.copy(alpha = 0.9f),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            color = Color.White.copy(alpha = 0.88f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                         )
                                     }
-                                }
-                                if (request.episodeTitle.isNotBlank() && request.episodes.isNotEmpty()) {
-                                    Text(
-                                        text = request.episodeTitle,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White.copy(alpha = 0.78f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }
@@ -1118,6 +1126,9 @@ fun CinemaPlayerScreen(
                         sleepRemainingSec = mins * 60L
                         gestureHudText = if (mins > 0L) "Sleep timer: ${mins}m" else "Sleep timer off"
                     },
+                    onCycleAudioSequence = {
+                        gestureHudText = controller.cycleAudioTrackInSequence()
+                    },
                     onLookInOtherSources = { onLookInOtherSources(request) }
                 )
             }
@@ -1331,18 +1342,28 @@ private fun PlayerRightDrawer(
     onSelectSpeed: (Float) -> Unit,
     onSelectAspect: (AspectMode) -> Unit,
     onSelectSleepMinutes: (Long) -> Unit,
+    onCycleAudioSequence: () -> Unit,
     onLookInOtherSources: () -> Unit
 ) {
     val currentOrder = ResolutionOrder.fromKey(resolutionOrder)
+    val audioPref = PreferredAudioOption.fromCode(preferredAudioLanguage)
     var qualityFilter by remember(request.mediaId) { mutableStateOf("All") }
+    var sourceFilter by remember(request.mediaId) { mutableStateOf("All Sources") }
+    val availableSources = remember(request.candidates) {
+        listOf("All Sources") + request.candidates
+            .map { it.sourceName.ifBlank { "Stream" } }
+            .distinct()
+    }
     val availableBadges = remember(request.candidates) {
         listOf("All") + request.candidates
             .map { SmartStreamRanker.normalizeQualityBadge(it) }
             .distinct()
     }
-    val filteredIndexedCandidates = remember(request.candidates, qualityFilter) {
+    val filteredIndexedCandidates = remember(request.candidates, qualityFilter, sourceFilter) {
         request.candidates.mapIndexedNotNull { idx, cand ->
-            if (qualityFilter == "All" || SmartStreamRanker.normalizeQualityBadge(cand) == qualityFilter) {
+            val sourceOk = sourceFilter == "All Sources" || cand.sourceName.equals(sourceFilter, ignoreCase = true)
+            val qualityOk = qualityFilter == "All" || SmartStreamRanker.normalizeQualityBadge(cand) == qualityFilter
+            if (sourceOk && qualityOk) {
                 idx to cand
             } else {
                 null
@@ -1496,10 +1517,33 @@ private fun PlayerRightDrawer(
                             item {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Streaming Sources (${request.candidates.size})",
+                                    text = "Source & Resolution Switch (${filteredIndexedCandidates.size}/${request.candidates.size})",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = TextSecondaryDark
                                 )
+                            }
+
+                            if (availableSources.size > 2) {
+                                item {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(availableSources) { srcOpt ->
+                                            val active = sourceFilter == srcOpt
+                                            Surface(
+                                                onClick = { sourceFilter = srcOpt },
+                                                shape = RoundedCornerShape(50),
+                                                color = if (active) accent else Color(0xFF1A1E26)
+                                            ) {
+                                                Text(
+                                                    text = srcOpt,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (active) onAccent else Color.White,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if (availableBadges.size > 2) {
@@ -1659,6 +1703,54 @@ private fun PlayerRightDrawer(
                         }
 
                         PlayerDrawerTab.AUDIO -> {
+                            // 0. Preferred Audio Priority Sequence Card (Preferred Audio > English > Original) + 1-tap Cycle
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = Color(0xFF161A22),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Audio Switching Sequence",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondaryDark
+                                        )
+                                        Text(
+                                            text = audioPref.shortChainLabel(),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = accent
+                                        )
+                                        Surface(
+                                            onClick = onCycleAudioSequence,
+                                            shape = RoundedCornerShape(50),
+                                            color = accent,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("player_cycle_audio_sequence_btn")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 9.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "Switch Next Track in Sequence",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = onAccent
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             // 1. Embedded Active Stream Audio Tracks FIRST for immediate 1-tap track switching
                             item {
                                 Text(

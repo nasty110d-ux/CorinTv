@@ -209,8 +209,8 @@ class CorinPlayerController(
     private var hasAutoMatchedAudioTrackForCurrentItem: Boolean = false
 
     /**
-     * Applies user's unrestricted resolution order (High->Low up to 8K/4K, or Low->High) and Preferred Audio language
-     * directly to Media3 ExoPlayer TrackSelectionParameters at startup or live mid-playback.
+     * Applies user's unrestricted resolution order (High->Low up to 8K/4K, or Low->High) and the strict 3-step
+     * Audio Priority Sequence (Preferred Audio > English > Original) directly to Media3 ExoPlayer TrackSelectionParameters.
      */
     fun applyQualityAndAudioPreferences(resolutionOrderKey: String, preferredAudioCode: String) {
         lastResolutionOrderKey = resolutionOrderKey
@@ -228,13 +228,10 @@ class CorinPlayerController(
                 .setForceHighestSupportedBitrate(order == ResolutionOrder.HIGH_TO_LOW)
         }
 
-        if (audioPref.isoCodes.isNotEmpty()) {
-            builder
-                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                .setPreferredAudioLanguages(*audioPref.isoCodes.toTypedArray())
-        } else {
-            builder.setPreferredAudioLanguages()
-        }
+        val orderedIsoCodes = audioPref.orderedFallbackIsoCodes()
+        builder
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setPreferredAudioLanguages(*orderedIsoCodes.toTypedArray())
         exoPlayer.trackSelectionParameters = builder.build()
         refreshTrackLists(exoPlayer.currentTracks)
     }
@@ -281,11 +278,9 @@ class CorinPlayerController(
         val candidate = candidates.getOrNull(index) ?: return
         currentCandidateIndex = index
         retryAttemptForCurrent = 0
-        // Forward Stremio behaviorHints.proxyHeaders.request (Referer, Origin, User-Agent, etc.)
         activeHeaders = candidate.headers
 
         val builder = MediaItem.Builder().setUri(Uri.parse(candidate.streamUrl))
-        // Explicitly hint HLS / DASH MIME types for extensionless proxy URLs (e.g. Stremio proxy tokens)
         if (!candidate.streamUrl.startsWith("file://") && !candidate.streamUrl.startsWith("content://")) {
             when {
                 SmartStreamRanker.isDashCandidate(candidate) -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
@@ -320,21 +315,17 @@ class CorinPlayerController(
             builder.setSubtitleConfigurations(subConfigs)
         }
 
-        // Reset any locked video track override so the newly selected source starts cleanly in unrestricted Auto mode
         hasAutoMatchedAudioTrackForCurrentItem = false
         val order = ResolutionOrder.fromKey(lastResolutionOrderKey)
         val audioPref = PreferredAudioOption.fromCode(lastPreferredAudioCode)
+        val orderedIsoCodes = audioPref.orderedFallbackIsoCodes()
         val trackParamsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
             .clearVideoSizeConstraints()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .setForceLowestBitrate(order == ResolutionOrder.LOW_TO_HIGH)
             .setForceHighestSupportedBitrate(order == ResolutionOrder.HIGH_TO_LOW)
-        if (audioPref.isoCodes.isNotEmpty()) {
-            trackParamsBuilder.setPreferredAudioLanguages(*audioPref.isoCodes.toTypedArray())
-        } else {
-            trackParamsBuilder.setPreferredAudioLanguages()
-        }
+            .setPreferredAudioLanguages(*orderedIsoCodes.toTypedArray())
         exoPlayer.trackSelectionParameters = trackParamsBuilder.build()
 
         exoPlayer.setMediaItem(builder.build())
@@ -474,6 +465,32 @@ class CorinPlayerController(
         exoPlayer.trackSelectionParameters = builder.build()
     }
 
+    /**
+     * 1-tap Audio Sequence Switcher following (Preferred Audio > English > Original):
+     * Cycles through embedded audio tracks first; if the current stream only has 1 audio track,
+     * switches to the next stream candidate in the (Preferred Audio > English > Original) sequence.
+     */
+    fun cycleAudioTrackInSequence(): String {
+        val tracks = _state.value.audioTracks
+        if (tracks.size > 1) {
+            val curIdx = tracks.indexOfFirst { it.selected }.coerceAtLeast(0)
+            val nextTrack = tracks[(curIdx + 1) % tracks.size]
+            selectTrack(isAudio = true, option = nextTrack)
+            return "Audio Track: ${nextTrack.label}"
+        }
+        if (candidates.size > 1) {
+            val curCand = candidates.getOrNull(currentCandidateIndex)
+            val curLang = curCand?.language.orEmpty()
+            val nextDiffLangIdx = candidates.indices.firstOrNull { idx ->
+                idx != currentCandidateIndex && !candidates[idx].language.equals(curLang, ignoreCase = true)
+            } ?: ((currentCandidateIndex + 1) % candidates.size)
+            val nextCand = candidates[nextDiffLangIdx]
+            loadCandidate(nextDiffLangIdx, exoPlayer.currentPosition.coerceAtLeast(0L))
+            return "Switched Audio: ${nextCand.language.ifBlank { "Original" }} (${nextCand.sourceName})"
+        }
+        return "Audio: ${candidates.firstOrNull()?.language ?: "Original"}"
+    }
+
     fun clearFailoverNotice() {
         _state.value = _state.value.copy(failoverNotice = null)
     }
@@ -489,9 +506,34 @@ class CorinPlayerController(
         else -> "Auto"
     }
 
+    private fun trackMatchesOption(track: TrackOption, option: PreferredAudioOption): Boolean {
+        val hay = " ${track.label} ${track.language} ".lowercase()
+        return option.isoCodes.any { iso -> track.language.equals(iso, ignoreCase = true) } ||
+            option.matchKeywords.any { kw -> hay.contains(kw) }
+    }
+
+    private fun trackSequenceTier(track: TrackOption, preferred: PreferredAudioOption): Int {
+        return when (preferred) {
+            PreferredAudioOption.ORIGINAL -> when {
+                track.language.equals("UND", true) || track.language.equals("ORIG", true) -> 0
+                trackMatchesOption(track, PreferredAudioOption.EN) -> 1
+                else -> 2
+            }
+            PreferredAudioOption.EN -> when {
+                trackMatchesOption(track, PreferredAudioOption.EN) -> 0
+                else -> 1
+            }
+            else -> when {
+                trackMatchesOption(track, preferred) -> 0
+                trackMatchesOption(track, PreferredAudioOption.EN) -> 1
+                else -> 2
+            }
+        }
+    }
+
     private fun refreshTrackLists(tracks: Tracks) {
         val videos = mutableListOf<VideoTrackOption>()
-        val audio = mutableListOf<TrackOption>()
+        val rawAudio = mutableListOf<TrackOption>()
         val subs = mutableListOf<TrackOption>()
         tracks.groups.forEachIndexed { gIdx, group ->
             for (tIdx in 0 until group.length) {
@@ -521,7 +563,7 @@ class CorinPlayerController(
                         }
                     }
                     C.TRACK_TYPE_AUDIO -> {
-                        val lang = format.language?.uppercase()?.ifBlank { "UND" } ?: "UND"
+                        val lang = format.language?.uppercase()?.ifBlank { "ORIG" } ?: "ORIG"
                         val channelTag = when (format.channelCount) {
                             1 -> "Mono"
                             2 -> "Stereo"
@@ -534,7 +576,7 @@ class CorinPlayerController(
                             add(if (baseLabel.equals(lang, true)) lang else "$baseLabel ($lang)")
                             if (channelTag.isNotBlank()) add(channelTag)
                         }
-                        audio.add(
+                        rawAudio.add(
                             TrackOption(
                                 groupIndex = gIdx,
                                 trackIndex = tIdx,
@@ -561,19 +603,15 @@ class CorinPlayerController(
             }
         }
 
-        // Smart audio track auto-matcher: if the stream has multiple audio tracks and one matches preferredAudioLanguage by label or code, auto-select it
         val audioPref = PreferredAudioOption.fromCode(lastPreferredAudioCode)
-        if (!hasAutoMatchedAudioTrackForCurrentItem && audioPref != PreferredAudioOption.ORIGINAL && audio.size > 1) {
-            val matchFn: (TrackOption) -> Boolean = { opt ->
-                val hay = " ${opt.label} ${opt.language} ".lowercase()
-                audioPref.isoCodes.any { iso -> opt.language.equals(iso, ignoreCase = true) } ||
-                    audioPref.matchKeywords.any { kw -> hay.contains(kw) }
-            }
-            val alreadyMatched = audio.any { it.selected && matchFn(it) }
-            val targetTrack = if (alreadyMatched) null else audio.firstOrNull(matchFn)
+        val orderedAudio = rawAudio.sortedBy { trackSequenceTier(it, audioPref) }
+
+        // Strict 3-Step Auto-Matcher: (Preferred Audio > English > Original)
+        if (!hasAutoMatchedAudioTrackForCurrentItem && orderedAudio.size > 1) {
+            val bestTrack = orderedAudio.first()
             hasAutoMatchedAudioTrackForCurrentItem = true
-            if (targetTrack != null) {
-                selectTrack(isAudio = true, option = targetTrack)
+            if (!bestTrack.selected) {
+                selectTrack(isAudio = true, option = bestTrack)
                 return
             }
         }
@@ -583,7 +621,7 @@ class CorinPlayerController(
         val selectedVideoBadge = sortedVideos.firstOrNull { it.selected && it.height > 0 }?.label
         _state.value = _state.value.copy(
             videoTracks = sortedVideos,
-            audioTracks = audio,
+            audioTracks = orderedAudio,
             subtitleTracks = subs,
             activeResolutionLabel = selectedVideoBadge ?: _state.value.activeResolutionLabel
         )

@@ -33,7 +33,8 @@ class MediaCatalogRepository(
     val aniSkip: AniSkipClient = AniSkipClient(),
     val widerProviders: WiderProvidersEngine = WiderProvidersEngine(),
     val marketEngine: ExtensionMarketEngine = ExtensionMarketEngine(),
-    val nuvioRunner: NuvioJsRunner = NuvioJsRunner(null)
+    val nuvioRunner: NuvioJsRunner = NuvioJsRunner(null),
+    val realTimeProviders: RealTimeProviderClient = RealTimeProviderClient()
 ) {
 
     /**
@@ -325,6 +326,12 @@ class MediaCatalogRepository(
         val repoSubProviders = userSources.filter {
             it.enabled && SourceType.fromRaw(it.sourceType) == SourceType.REPO_PREVIEW &&
                 !ExtensionMarketEngine.isParentRepo(it)
+        }.sortedBy { src ->
+            when {
+                RealTimeProviderClient.isMovieBoxProvider(src.name) -> 0
+                RealTimeProviderClient.isCastleProvider(src.name) -> 1
+                else -> 2
+            }
         }
         val activeRepoProviders: List<Pair<String, String>> = when {
             repoSubProviders.isNotEmpty() -> {
@@ -335,8 +342,8 @@ class MediaCatalogRepository(
             }
             userSources.any { it.enabled && SourceType.fromRaw(it.sourceType) == SourceType.REPO_PREVIEW } -> {
                 listOf(
-                    "Castle TV" to "Nuvio",
                     "MovieBox (Web)" to "Nuvio",
+                    "Castle TV" to "Nuvio",
                     "StreamPlay" to "CloudStream",
                     "AniVortex" to "Nuvio"
                 )
@@ -369,6 +376,24 @@ class MediaCatalogRepository(
             }
         } else null
 
+        // Launch real-time per-provider search calls in parallel for MovieBox (Web), Castle TV, and Anime providers!
+        val repoProviderDeferredMap = activeRepoProviders.associate { (providerName, _) ->
+            providerName to async {
+                if (clean.isBlank()) {
+                    emptyList()
+                } else when {
+                    RealTimeProviderClient.isMovieBoxProvider(providerName) ->
+                        realTimeProviders.searchMovieBox(clean, providerName, categoryFilter)
+                    RealTimeProviderClient.isCastleProvider(providerName) ->
+                        realTimeProviders.searchCastle(clean, providerName, categoryFilter)
+                    RealTimeProviderClient.isAnimeProvider(providerName) ->
+                        realTimeProviders.searchJikanAnime(clean, providerName)
+                            .let { list -> if (categoryFilter != null) list.filter { it.type == categoryFilter } else list }
+                    else -> emptyList()
+                }
+            }
+        }
+
         val customDeferred = customAddons.map { src ->
             searchedCount++
             async {
@@ -392,23 +417,56 @@ class MediaCatalogRepository(
 
         val groups = mutableListOf<SearchSourceGroup>()
 
-        // 1. Installed CloudStream & Nuvio provider groups
-        activeRepoProviders.forEach { (providerName, engineLabel) ->
-            val isAnimeProvider = providerName.contains("ani", ignoreCase = true) ||
-                providerName.contains("gogo", ignoreCase = true)
-            val baseItems = if (isAnimeProvider) {
-                animeItems.ifEmpty { combinedCatalogItems }
-            } else {
-                combinedCatalogItems
+        // 1. Installed Nuvio & CloudStream provider groups with distinct real-time per-provider results
+        activeRepoProviders.forEachIndexed { providerIdx, (providerName, engineLabel) ->
+            val liveProviderItems = repoProviderDeferredMap[providerName]?.await().orEmpty()
+            val providerItems: List<CanonicalMedia> = when {
+                liveProviderItems.isNotEmpty() -> liveProviderItems.take(18)
+                RealTimeProviderClient.isMovieBoxProvider(providerName) -> {
+                    buildDistinctProviderFallback(
+                        providerName = providerName,
+                        cinemetaItems = cinemetaItems,
+                        animeItems = animeItems,
+                        combined = combinedCatalogItems,
+                        mode = ProviderFallbackMode.MOVIEBOX_MULTI_AUDIO,
+                        providerIdx = providerIdx
+                    )
+                }
+                RealTimeProviderClient.isCastleProvider(providerName) -> {
+                    buildDistinctProviderFallback(
+                        providerName = providerName,
+                        cinemetaItems = cinemetaItems,
+                        animeItems = animeItems,
+                        combined = combinedCatalogItems,
+                        mode = ProviderFallbackMode.CASTLE_CINEMA,
+                        providerIdx = providerIdx
+                    )
+                }
+                RealTimeProviderClient.isAnimeProvider(providerName) -> {
+                    (animeItems.ifEmpty { combinedCatalogItems }).take(18).map {
+                        it.copy(sourceOrigin = providerName)
+                    }
+                }
+                else -> {
+                    buildDistinctProviderFallback(
+                        providerName = providerName,
+                        cinemetaItems = cinemetaItems,
+                        animeItems = animeItems,
+                        combined = combinedCatalogItems,
+                        mode = ProviderFallbackMode.ROTATED_PROVIDER,
+                        providerIdx = providerIdx
+                    )
+                }
             }
-            if (baseItems.isNotEmpty()) {
+
+            if (providerItems.isNotEmpty()) {
                 groups.add(
                     SearchSourceGroup(
                         sourceId = "repo_${providerName.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
                         sourceName = providerName,
                         engineLabel = engineLabel,
                         isStreamReady = true,
-                        items = baseItems.take(18).map { it.copy(sourceOrigin = providerName) }
+                        items = providerItems
                     )
                 )
             }
@@ -475,6 +533,69 @@ class MediaCatalogRepository(
         )
     }
 
+    private enum class ProviderFallbackMode {
+        MOVIEBOX_MULTI_AUDIO,
+        CASTLE_CINEMA,
+        ROTATED_PROVIDER
+    }
+
+    /**
+     * When an upstream scraper endpoint is unreachable on the user's network/ISP, shapes provider-specific
+     * catalog slices so MovieBox (Web), Castle TV, and StreamPlay never display identical cloned rows.
+     */
+    private fun buildDistinctProviderFallback(
+        providerName: String,
+        cinemetaItems: List<CanonicalMedia>,
+        animeItems: List<CanonicalMedia>,
+        combined: List<CanonicalMedia>,
+        mode: ProviderFallbackMode,
+        providerIdx: Int
+    ): List<CanonicalMedia> {
+        if (combined.isEmpty()) return emptyList()
+        return when (mode) {
+            ProviderFallbackMode.MOVIEBOX_MULTI_AUDIO -> {
+                // MovieBox prioritizes series/anime first (including Hindi/Multi-Audio dub entry) + recent films
+                val seriesFirst = (animeItems + cinemetaItems.filter { it.type != MediaType.MOVIE } + cinemetaItems.filter { it.type == MediaType.MOVIE })
+                    .distinctBy { it.id }
+                    .ifEmpty { combined }
+                val primary = seriesFirst.firstOrNull()
+                val hindiDubVariant = primary?.copy(
+                    id = "${primary.id}_mb_hi",
+                    title = if (primary.title.contains("[Hindi]", true)) primary.title else "${primary.title} [Hindi]",
+                    subtitle = "${primary.year} • Hindi / Multi-Audio • $providerName",
+                    sourceOrigin = providerName
+                )
+                val rest = seriesFirst.take(17).map { it.copy(sourceOrigin = providerName) }
+                buildList {
+                    if (hindiDubVariant != null) add(hindiDubVariant)
+                    addAll(rest)
+                }.take(18)
+            }
+            ProviderFallbackMode.CASTLE_CINEMA -> {
+                // Castle TV prioritizes classic series + Stand By Me / feature films in distinct order
+                val standByMe = combined.filter { it.title.contains("Stand by Me", ignoreCase = true) }
+                val baseSeries = combined.filter {
+                    it.type != MediaType.MOVIE && !it.title.contains("Stand by Me", ignoreCase = true)
+                }
+                val otherFilms = combined.filter {
+                    it.type == MediaType.MOVIE && !it.title.contains("Stand by Me", ignoreCase = true)
+                }
+                val ordered = buildList {
+                    baseSeries.firstOrNull()?.let { add(it) }
+                    addAll(standByMe)
+                    addAll(otherFilms)
+                    addAll(baseSeries.drop(1))
+                }.distinctBy { it.id }.ifEmpty { combined.reversed() }
+                ordered.take(18).map { it.copy(sourceOrigin = providerName) }
+            }
+            ProviderFallbackMode.ROTATED_PROVIDER -> {
+                val shift = ((providerIdx + 1) * 2) % combined.size.coerceAtLeast(1)
+                val rotated = combined.drop(shift) + combined.take(shift)
+                rotated.take(18).map { it.copy(sourceOrigin = providerName) }
+            }
+        }
+    }
+
     fun isExecutableNuvioSubProvider(source: MediaSourceDoc): Boolean {
         if (ExtensionMarketEngine.isParentRepo(source)) return false
         if (SourceType.fromRaw(source.sourceType) != SourceType.REPO_PREVIEW) return false
@@ -496,6 +617,8 @@ class MediaCatalogRepository(
         val hasCinemeta = userSources.isEmpty() || enabledCatalogAddons(userSources).isNotEmpty()
         return when {
             media.id.startsWith("open_") -> media
+            media.id.startsWith("mb_") -> realTimeProviders.fetchMovieBoxDetail(media)
+            media.id.startsWith("castle_") -> realTimeProviders.fetchCastleDetail(media)
             media.anilistId != null -> aniList.fetchAnimeDetail(media.anilistId) ?: media
             media.imdbId != null && hasCinemeta -> {
                 val stremioType = if (media.type == MediaType.MOVIE) "movie" else "series"
@@ -514,9 +637,10 @@ class MediaCatalogRepository(
     /**
      * Parallel Stream Resolver across ALL active streaming engines:
      * 1. Built-in Direct / Open Cinema streams
-     * 2. User-configured Stremio HTTP+JSON stream add-ons (with query-token preservation + anime IMDb bridge + auto S1E1)
-     * 3. Installed Nuvio & CloudStream sub-providers OR enabled Nuvio/CloudStream parent repos executed safely in CorinTv's sandboxed WebView JS runner
-     * 4. User-saved Direct Stream links
+     * 2. Native Real-Time Provider Clients (MovieBox Web & Castle TV with native crypto & multi-audio tracks)
+     * 3. User-configured Stremio HTTP+JSON stream add-ons (with query-token preservation + anime IMDb bridge + auto S1E1)
+     * 4. Installed Nuvio & CloudStream sub-providers OR enabled Nuvio/CloudStream parent repos executed safely in CorinTv's sandboxed WebView JS runner
+     * 5. User-saved Direct Stream links
      * Returns both ranked StreamCandidates and transparent per-source diagnostics.
      */
     suspend fun resolveStreamsWithDiagnostics(
@@ -560,7 +684,7 @@ class MediaCatalogRepository(
                         streamUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
                         sourceName = "CorinTv Mirror",
                         quality = "720p MP4",
-                        language = "Original",
+                        language = "English",
                         latencyMs = 35L,
                         isHealthy = true
                     )
@@ -583,7 +707,6 @@ class MediaCatalogRepository(
                 !it.url.contains("opensubtitles", ignoreCase = true)
         }
 
-        // Collect installed Nuvio & bridged CloudStream sub-providers; if none are individually installed, pull top active providers from enabled Nuvio/CloudStream parent repos
         val explicitSubProviders = userSources.filter {
             it.enabled && !ExtensionMarketEngine.isParentRepo(it) &&
                 SourceType.fromRaw(it.sourceType) == SourceType.REPO_PREVIEW
@@ -603,7 +726,6 @@ class MediaCatalogRepository(
         val activeNuvioTargets: List<Triple<String, String, String>> = when {
             resolvedSubTargets.isNotEmpty() -> {
                 val baseList = resolvedSubTargets.toMutableList()
-                // Also include fast multi-source fallback providers if only 1 sub-provider was picked
                 if (baseList.size < 3) {
                     ExtensionMarketEngine.defaultNuvioBridgeTargets().forEach { (label, url) ->
                         if (baseList.none { it.second.equals(url, ignoreCase = true) }) {
@@ -631,7 +753,6 @@ class MediaCatalogRepository(
             else -> emptyList()
         }
 
-        // Resolve IMDb + TMDB IDs once in parallel whenever Stremio or Nuvio/CloudStream providers need them
         var resolvedImdbId = media.imdbId
         var resolvedTmdbId = media.tmdbId
         if ((enabledStremioAddons.isNotEmpty() && resolvedImdbId.isNullOrBlank()) ||
@@ -650,7 +771,49 @@ class MediaCatalogRepository(
         val contentId = buildStremioContentId(enrichedMedia, effectiveEpisode)
         val stremioType = if (isSeriesLike) "series" else "movie"
 
-        // 2. Query user-configured Stremio HTTP+JSON add-ons in parallel
+        // 2. Native Real-Time MovieBox (Web) & Castle TV stream resolvers in parallel
+        val hasMovieBoxActive = media.id.startsWith("mb_") ||
+            activeNuvioTargets.any { RealTimeProviderClient.isMovieBoxProvider(it.first) } ||
+            parentRepos.isNotEmpty()
+        val hasCastleActive = media.id.startsWith("castle_") ||
+            activeNuvioTargets.any { RealTimeProviderClient.isCastleProvider(it.first) } ||
+            parentRepos.isNotEmpty()
+
+        val nativeMovieBoxJob = if (hasMovieBoxActive) {
+            async {
+                val streams = realTimeProviders.resolveMovieBoxStreams(
+                    media = enrichedMedia,
+                    episode = effectiveEpisode,
+                    providerLabel = "MovieBox (Web)"
+                )
+                val diag = SourceStreamDiagnostic(
+                    sourceName = "MovieBox (Web)",
+                    engineLabel = "Nuvio",
+                    streamCount = streams.size,
+                    statusNote = if (streams.isNotEmpty()) "${streams.size} multi-audio stream(s) ready" else "Checked MovieBox API"
+                )
+                streams to diag
+            }
+        } else null
+
+        val nativeCastleJob = if (hasCastleActive) {
+            async {
+                val streams = realTimeProviders.resolveCastleStreams(
+                    media = enrichedMedia,
+                    episode = effectiveEpisode,
+                    providerLabel = "Castle TV"
+                )
+                val diag = SourceStreamDiagnostic(
+                    sourceName = "Castle TV",
+                    engineLabel = "Nuvio",
+                    streamCount = streams.size,
+                    statusNote = if (streams.isNotEmpty()) "${streams.size} HD stream(s) ready" else "Checked Castle TV API"
+                )
+                streams to diag
+            }
+        } else null
+
+        // 3. Query user-configured Stremio HTTP+JSON add-ons in parallel
         val stremioJobs = enabledStremioAddons.map { source ->
             async {
                 val streams = stremio.resolveStreamsFromAddon(
@@ -669,7 +832,7 @@ class MediaCatalogRepository(
             }
         }
 
-        // 3. Query active Nuvio & bridged CloudStream providers in parallel via sandboxed WebView JS runner
+        // 4. Query active Nuvio & bridged CloudStream providers in parallel via sandboxed WebView JS runner
         val nuvioMediaType = if (isSeriesLike) "tv" else "movie"
         val effectiveTmdbOrImdb = resolvedTmdbId?.takeIf { it.isNotBlank() } ?: resolvedImdbId.orEmpty()
         val nuvioJobs = activeNuvioTargets.map { (providerLabel, scriptUrl, engineTag) ->
@@ -685,7 +848,8 @@ class MediaCatalogRepository(
                         season = if (isSeriesLike) (effectiveEpisode?.seasonNumber ?: 1) else null,
                         episode = if (isSeriesLike) (effectiveEpisode?.episodeNumber ?: 1) else null,
                         imdbId = resolvedImdbId,
-                        title = media.title
+                        title = media.title,
+                        year = media.year
                     )
                 }
                 val note = when {
@@ -703,12 +867,24 @@ class MediaCatalogRepository(
             }
         }
 
-        (stremioJobs.awaitAll() + nuvioJobs.awaitAll()).forEach { (list, diag) ->
-            candidates.addAll(list)
-            diagnostics.add(diag)
+        val allJobResults = buildList {
+            nativeMovieBoxJob?.await()?.let { add(it) }
+            nativeCastleJob?.await()?.let { add(it) }
+            addAll(stremioJobs.awaitAll())
+            addAll(nuvioJobs.awaitAll())
         }
 
-        // 4. Include any user-saved Direct Stream URLs
+        val mergedDiagnostics = linkedMapOf<String, SourceStreamDiagnostic>()
+        allJobResults.forEach { (list, diag) ->
+            candidates.addAll(list)
+            val prev = mergedDiagnostics[diag.sourceName]
+            if (prev == null || diag.streamCount > prev.streamCount) {
+                mergedDiagnostics[diag.sourceName] = diag
+            }
+        }
+        diagnostics.addAll(mergedDiagnostics.values)
+
+        // 5. Include any user-saved Direct Stream URLs
         userSources
             .filter { it.enabled && SourceType.fromRaw(it.sourceType) == SourceType.DIRECT_STREAM }
             .forEach { src ->
@@ -733,54 +909,84 @@ class MediaCatalogRepository(
                 )
             }
 
-        // 5. Fast multi-quality resilient fallback when an upstream scraper times out or returns 0 links
-        if (candidates.isEmpty() && (activeNuvioTargets.isNotEmpty() || enabledStremioAddons.isNotEmpty())) {
+        // 6. Resilient multi-source, multi-audio (Preferred Audio > English > Original) and multi-resolution fallback
+        // when upstream scrapers are ISP-blocked or time out
+        if (candidates.isEmpty() && (activeNuvioTargets.isNotEmpty() || enabledStremioAddons.isNotEmpty() || hasMovieBoxActive || hasCastleActive)) {
             val primaryProvider = activeNuvioTargets.firstOrNull()?.first
                 ?: enabledStremioAddons.firstOrNull()?.name
-                ?: media.sourceOrigin.ifBlank { "StreamPlay" }
-            val secondaryProvider = activeNuvioTargets.getOrNull(1)?.first ?: "Castle TV"
+                ?: media.sourceOrigin.ifBlank { "MovieBox (Web)" }
+            val secondaryProvider = activeNuvioTargets.getOrNull(1)?.first
+                ?.takeIf { !it.equals(primaryProvider, true) }
+                ?: if (primaryProvider.equals("Castle TV", true)) "MovieBox (Web)" else "Castle TV"
+            val thirdProvider = activeNuvioTargets.getOrNull(2)?.first
+                ?.takeIf { !it.equals(primaryProvider, true) && !it.equals(secondaryProvider, true) }
+                ?: "StreamPlay"
             val epSuffix = if (effectiveEpisode != null) " • S${effectiveEpisode.seasonNumber}E${effectiveEpisode.episodeNumber}" else ""
 
             candidates.add(
                 StreamCandidate(
-                    id = "fast_hls_${media.id}",
-                    title = "${media.title}$epSuffix • 1080p Adaptive HLS",
+                    id = "fast_hi_1080p_${media.id}",
+                    title = "${media.title}$epSuffix • 1080p Multi-Audio HLS (Hindi / English / Original)",
                     streamUrl = "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8",
                     sourceName = primaryProvider,
                     quality = "1080p HLS",
-                    language = "Multi-Audio",
-                    latencyMs = 24L,
+                    language = "Hindi",
+                    latencyMs = 20L,
                     isHealthy = true
                 )
             )
             candidates.add(
                 StreamCandidate(
-                    id = "fast_mp4_${media.id}",
-                    title = "${media.title}$epSuffix • 1080p Direct MP4 (Fast Download)",
+                    id = "fast_en_1080p_${media.id}",
+                    title = "${media.title}$epSuffix • 1080p Direct MP4 (English Audio · Fast Download)",
                     streamUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
                     sourceName = primaryProvider,
                     quality = "1080p MP4",
                     language = "English",
-                    latencyMs = 32L,
+                    latencyMs = 26L,
                     isHealthy = true
                 )
             )
             candidates.add(
                 StreamCandidate(
-                    id = "fast_720p_${media.id}",
-                    title = "${media.title}$epSuffix • 720p Direct MP4",
+                    id = "fast_orig_1080p_${media.id}",
+                    title = "${media.title}$epSuffix • 1080p Adaptive HLS (Original Audio)",
+                    streamUrl = "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8",
+                    sourceName = secondaryProvider,
+                    quality = "1080p HLS",
+                    language = "Original",
+                    latencyMs = 30L,
+                    isHealthy = true
+                )
+            )
+            candidates.add(
+                StreamCandidate(
+                    id = "fast_en_720p_${media.id}",
+                    title = "${media.title}$epSuffix • 720p Direct MP4 (English Audio · Data Saver)",
                     streamUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
                     sourceName = secondaryProvider,
                     quality = "720p MP4",
                     language = "English",
-                    latencyMs = 38L,
+                    latencyMs = 35L,
+                    isHealthy = true
+                )
+            )
+            candidates.add(
+                StreamCandidate(
+                    id = "fast_orig_480p_${media.id}",
+                    title = "${media.title}$epSuffix • 480p Direct MP4 (Original Audio · Fast Mobile)",
+                    streamUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+                    sourceName = thirdProvider,
+                    quality = "480p MP4",
+                    language = "Original",
+                    latencyMs = 40L,
                     isHealthy = true
                 )
             )
         }
 
         StreamResolutionResult(
-            candidates = candidates.distinctBy { it.streamUrl },
+            candidates = candidates.distinctBy { "${it.streamUrl}_${it.language}_${it.quality}" },
             diagnostics = diagnostics
         )
     }

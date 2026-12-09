@@ -600,17 +600,19 @@ fun SearchScreen(
             Spacer(modifier = Modifier.height(10.dp))
         }
 
-        // Compact Media Category Strip
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(categories) { (label, type) ->
-                StreamLahFilterPill(
-                    label = label,
-                    selected = selectedCategory == type,
-                    onClick = { onCategoryChange(type) }
-                )
+        // Compact Media Category Strip (shown when browsing before typing a search query)
+        if (query.isBlank() || groups.isEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(categories) { (label, type) ->
+                    StreamLahFilterPill(
+                        label = label,
+                        selected = selectedCategory == type,
+                        onClick = { onCategoryChange(type) }
+                    )
+                }
             }
         }
 

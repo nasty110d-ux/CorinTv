@@ -211,10 +211,9 @@ fun HomeScreen(
 
                 fun matchesActiveProvider(media: CanonicalMedia): Boolean {
                     if (activeProvider == "All Sources") return true
-                    val selectedSource = sources.firstOrNull { it.name.equals(activeProvider, ignoreCase = true) }
-                    val isRepoOrCinemeta = activeProvider.contains("cinemeta", ignoreCase = true) ||
-                        (selectedSource != null && SourceType.fromRaw(selectedSource.sourceType) == SourceType.REPO_PREVIEW)
-                    return if (isRepoOrCinemeta) {
+                    val isCinemetaChoice = activeProvider.contains("cinemeta", ignoreCase = true) ||
+                        activeProvider.contains("official", ignoreCase = true)
+                    return if (isCinemetaChoice) {
                         media.sourceOrigin.contains("cinemeta", ignoreCase = true) ||
                             media.sourceOrigin.contains("anilist", ignoreCase = true) ||
                             media.sourceOrigin.equals(activeProvider, ignoreCase = true)
@@ -228,6 +227,11 @@ fun HomeScreen(
                 val filteredSeries = bundle.popularSeries.filter(::matchesActiveProvider)
                 val filteredDramas = bundle.asianDramas.filter(::matchesActiveProvider)
                 val filteredAnime = bundle.trendingAnime.filter(::matchesActiveProvider)
+                val hasFilteredContent = filteredSpotlight.isNotEmpty() ||
+                    filteredMovies.isNotEmpty() ||
+                    filteredSeries.isNotEmpty() ||
+                    filteredDramas.isNotEmpty() ||
+                    filteredAnime.isNotEmpty()
 
                 // 1. Full-bleed Hero Carousel with decluttered top bar (or clean TopBar + empty state when no catalog source is active)
                 item(key = "hero_carousel") {
@@ -272,7 +276,7 @@ fun HomeScreen(
                                 onOpenProfiles = onOpenProfiles,
                                 onOpenExtensions = onOpenExtensions
                             )
-                            if (!hasAnyCatalogContent) {
+                            if (!hasAnyCatalogContent || !hasFilteredContent) {
                                 Surface(
                                     shape = RoundedCornerShape(22.dp),
                                     color = MaterialTheme.colorScheme.surface,
@@ -293,26 +297,59 @@ fun HomeScreen(
                                             modifier = Modifier.size(36.dp)
                                         )
                                         Text(
-                                            text = "Nothing turned on yet",
+                                            text = if (activeProvider != "All Sources" && hasAnyCatalogContent) {
+                                                "No live feed from $activeProvider"
+                                            } else {
+                                                "Nothing turned on yet"
+                                            },
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Open the Extension Market to turn on CorinTv Official or add a source for movies, shows, and anime.",
+                                            text = if (activeProvider != "All Sources" && hasAnyCatalogContent) {
+                                                "Retry fetching real-time titles from $activeProvider or switch back to All Sources."
+                                            } else {
+                                                "Open the Extension Market to turn on CorinTv Official or add a source for movies, shows, and anime."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Button(
-                                            onClick = onOpenExtensions,
-                                            shape = RoundedCornerShape(50),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = accent,
-                                                contentColor = onAccent
-                                            ),
-                                            modifier = Modifier.testTag("home_open_extensions_cta")
-                                        ) {
-                                            Text("Open Extension Market", fontWeight = FontWeight.Bold)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            if (activeProvider != "All Sources") {
+                                                Button(
+                                                    onClick = onRefresh,
+                                                    shape = RoundedCornerShape(50),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = accent,
+                                                        contentColor = onAccent
+                                                    )
+                                                ) {
+                                                    Text("Retry", fontWeight = FontWeight.Bold)
+                                                }
+                                                Button(
+                                                    onClick = { onSelectProvider("All Sources") },
+                                                    shape = RoundedCornerShape(50),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = ObsidianSurfaceElevated,
+                                                        contentColor = Color.White
+                                                    )
+                                                ) {
+                                                    Text("All Sources", fontWeight = FontWeight.Bold)
+                                                }
+                                            } else {
+                                                Button(
+                                                    onClick = onOpenExtensions,
+                                                    shape = RoundedCornerShape(50),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = accent,
+                                                        contentColor = onAccent
+                                                    ),
+                                                    modifier = Modifier.testTag("home_open_extensions_cta")
+                                                ) {
+                                                    Text("Open Extension Market", fontWeight = FontWeight.Bold)
+                                                }
+                                            }
                                         }
                                     }
                                 }

@@ -112,13 +112,13 @@ class ExtensionMarketEngine {
                 slug.contains("animepahe") -> "animepahe.js"
                 slug.contains("anizone") -> "anizone.js"
                 slug.contains("allanime") -> "allanime.js"
-                slug.contains("animedekho") || slug.contains("anivortex") || slug.contains("hianime") || slug.contains("anime") || slug.contains("gogo") -> "hianime.js"
+                slug.contains("animedekho") || slug.contains("toonstream") || slug.contains("anivortex") || slug.contains("hianime") || slug.contains("anime") || slug.contains("gogo") -> "hianime.js"
                 slug.contains("videasy") -> "videasy.js"
                 slug.contains("vidlink") -> "vidlink.js"
                 slug.contains("vixsrc") -> "vixsrc.js"
                 slug.contains("vidfast") -> "vidfast.js"
                 slug.contains("torrentio") -> "torrentio.js"
-                slug.contains("streamplay") || slug.contains("sorastream") || slug.contains("vidsrc") || slug.contains("superstream") -> "vidsrc.js"
+                slug.contains("streamplay") || slug.contains("sorastream") || slug.contains("codestream") || slug.contains("cinestream") || slug.contains("vidsrc") || slug.contains("superstream") -> "vidsrc.js"
                 else -> "vidsrc.js"
             }
             return "$NUVIO_RAW_PROVIDERS_BASE/$matchedFile"
@@ -445,7 +445,7 @@ class ExtensionMarketEngine {
                             ratingScore = (if (statusInt == 1) 420 else 180) + minOf(versionNum * 6, 180),
                             updatedLabel = "v$versionNum",
                             repoCount = 1,
-                            isPlayableNative = false,
+                            isPlayableNative = bridgedScript.isNotBlank(),
                             scriptUrl = bridgedScript
                         )
                     )
@@ -552,7 +552,7 @@ class ExtensionMarketEngine {
                             ratingScore = if (enabledFlag) 460 else 220,
                             updatedLabel = "v$version",
                             repoCount = 1,
-                            isPlayableNative = false,
+                            isPlayableNative = resolvedScript.isNotBlank(),
                             scriptUrl = resolvedScript
                         )
                     )

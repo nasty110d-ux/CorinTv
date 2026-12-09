@@ -130,7 +130,7 @@ class CorinCloudRepository(
                     "name" to "Cinema Main",
                     "avatarKey" to "coral_cinema",
                     "kidsMode" to false,
-                    "preferredAudioLang" to "original",
+                    "preferredAudioLang" to "hi",
                     "preferredSubLang" to "en",
                     "autoDeleteHours" to 48L,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -214,6 +214,36 @@ class CorinCloudRepository(
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
+                ),
+                Triple(
+                    "nuvioplugin_repo",
+                    "NuvioPlugin (nuvioplugin.com)",
+                    mapOf(
+                        "userId" to uid,
+                        "name" to "NuvioPlugin (nuvioplugin.com)",
+                        "sourceType" to SourceType.REPO_PREVIEW.name,
+                        "url" to "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json",
+                        "description" to "Nuvio Repository • Browse & install Nuvio JS providers",
+                        "enabled" to true,
+                        "priority" to 95L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ),
+                Triple(
+                    "cloudstream_phisher_repo",
+                    "CloudStreamRepo (cloudstreamrepo.com)",
+                    mapOf(
+                        "userId" to uid,
+                        "name" to "CloudStreamRepo (cloudstreamrepo.com)",
+                        "sourceType" to SourceType.REPO_PREVIEW.name,
+                        "url" to "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json",
+                        "description" to "CloudStream Repository • Browse & install CloudStream sub-providers",
+                        "enabled" to true,
+                        "priority" to 96L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
             )
 
@@ -257,7 +287,7 @@ class CorinCloudRepository(
                 "avatarKey" to avatarKey.take(40).ifBlank { "coral_cinema" },
                 "kidsMode" to kidsMode,
                 "pinCode" to cleanPin,
-                "preferredAudioLang" to "original",
+                "preferredAudioLang" to "hi",
                 "preferredSubLang" to "en",
                 "autoDeleteHours" to autoDeleteHours.coerceIn(0L, 720L),
                 "createdAt" to FieldValue.serverTimestamp(),

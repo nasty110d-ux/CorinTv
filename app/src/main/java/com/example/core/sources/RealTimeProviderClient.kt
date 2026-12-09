@@ -7,6 +7,8 @@ import com.example.core.model.EpisodeItem
 import com.example.core.model.MediaType
 import com.example.core.model.StreamCandidate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
@@ -974,5 +976,116 @@ class RealTimeProviderClient {
             Log.w(TAG, "Jikan search failed: ${e.message}")
             emptyList()
         }
+    }
+
+    /**
+     * Fetches real-time Home catalog items directly from MovieBox (Web) API across Movies, Series,
+     * Asian Dramas, and Anime — never falling back to Cinemeta.
+     */
+    suspend fun fetchMovieBoxHomeCatalog(
+        providerLabel: String = "MovieBox (Web)"
+    ): List<CanonicalMedia> = coroutineScope {
+        val cacheKey = "mb_home_${providerLabel.lowercase()}"
+        searchCache[cacheKey]?.let { if (it.isNotEmpty()) return@coroutineScope it }
+
+        val rankingJob = async { fetchMovieBoxRankingFeed(providerLabel) }
+        val actionJob = async { searchMovieBox("Action", providerLabel, MediaType.MOVIE) }
+        val hindiJob = async { searchMovieBox("Hindi", providerLabel) }
+        val seriesJob = async { searchMovieBox("Season", providerLabel, MediaType.SERIES) }
+        val dramaJob = async { searchMovieBox("Korean", providerLabel) }
+        val animeJob = async { searchMovieBox("Anime", providerLabel) }
+
+        val combined = (
+            rankingJob.await() +
+                actionJob.await() +
+                hindiJob.await() +
+                seriesJob.await() +
+                dramaJob.await() +
+                animeJob.await()
+            )
+            .distinctBy { it.id }
+            .map { it.copy(sourceOrigin = providerLabel) }
+
+        if (combined.isNotEmpty()) {
+            trimCachesIfNeeded()
+            searchCache[cacheKey] = combined
+        }
+        combined
+    }
+
+    private suspend fun fetchMovieBoxRankingFeed(providerLabel: String): List<CanonicalMedia> = withContext(Dispatchers.IO) {
+        val rankingUrl = "https://apig.inmoviebox.com/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=24"
+        val (root, _) = executeMovieBoxRequest(method = "GET", pathOrUrl = rankingUrl) ?: return@withContext emptyList()
+        val data = root?.optJSONObject("data") ?: return@withContext emptyList()
+        val listArr = data.optJSONArray("subjectList")
+            ?: data.optJSONArray("items")
+            ?: data.optJSONArray("list")
+            ?: return@withContext emptyList()
+
+        val parsed = mutableListOf<CanonicalMedia>()
+        for (i in 0 until listArr.length()) {
+            val sub = listArr.optJSONObject(i) ?: continue
+            val subjectId = sub.optString("subjectId", "").trim()
+            val title = sub.optString("title", "").trim()
+            if (subjectId.isBlank() || title.isBlank()) continue
+            val subjectType = sub.optInt("subjectType", 1)
+            val poster = sub.optJSONObject("cover")?.optString("url", "")?.trim().orEmpty()
+            val releaseDate = sub.optString("releaseDate", "").trim()
+            val year = sub.optString("year", "").ifBlank { releaseDate.take(4) }
+            val rating = sub.optString("imdbRatingValue", "0").toDoubleOrNull()
+                ?: sub.optDouble("imdbRatingValue", 0.0)
+            val country = sub.optString("countryName", "")
+            val genreRaw = sub.optString("genre", "")
+            val genres = genreRaw.split(",", "/").map { it.trim() }.filter { it.isNotBlank() }
+            val mediaType = when {
+                genres.any { it.equals("Anime", true) || it.equals("Animation", true) } &&
+                    (country.contains("Japan", true) || title.contains("Anime", true)) -> MediaType.ANIME
+                subjectType == 2 && (country.contains("Korea", true) || country.contains("China", true)) -> MediaType.DRAMA
+                subjectType == 2 -> MediaType.SERIES
+                else -> MediaType.MOVIE
+            }
+            parsed.add(
+                CanonicalMedia(
+                    id = "mb_$subjectId",
+                    type = mediaType,
+                    title = title,
+                    subtitle = listOf(year, country.ifBlank { providerLabel }).filter { it.isNotBlank() }.joinToString(" • "),
+                    overview = sub.optString("description", ""),
+                    posterUrl = poster,
+                    backdropUrl = poster,
+                    year = year,
+                    rating = rating,
+                    genres = genres,
+                    sourceOrigin = providerLabel,
+                    studioOrCountry = country
+                )
+            )
+        }
+        parsed.distinctBy { it.id }
+    }
+
+    /**
+     * Fetches real-time Home catalog items directly from Castle TV's encrypted API.
+     */
+    suspend fun fetchCastleHomeCatalog(
+        providerLabel: String = "Castle TV"
+    ): List<CanonicalMedia> = coroutineScope {
+        val cacheKey = "castle_home_${providerLabel.lowercase()}"
+        searchCache[cacheKey]?.let { if (it.isNotEmpty()) return@coroutineScope it }
+
+        val movieJob = async { searchCastle("Avengers", providerLabel) }
+        val dramaJob = async { searchCastle("Love", providerLabel) }
+        val animeJob = async { searchCastle("Anime", providerLabel) }
+        val seriesJob = async { searchCastle("Season", providerLabel) }
+
+        val combined = (movieJob.await() + seriesJob.await() + dramaJob.await() + animeJob.await())
+            .distinctBy { it.id }
+            .map { it.copy(sourceOrigin = providerLabel) }
+
+        if (combined.isNotEmpty()) {
+            trimCachesIfNeeded()
+            searchCache[cacheKey] = combined
+        }
+        combined
     }
 }

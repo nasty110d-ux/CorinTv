@@ -161,15 +161,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release (on Tag or Manual Release Dispatch)
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+      - name: Publish GitHub Release (Every Main/Tag/Manual Build)
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: "CorinTv Release ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}"
+          name: "CorinTv ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}"
+          make_latest: true
           body: |
             ### CorinTv Signed Android APKs
-            - **`CorinTv-release-signed.apk`**: Optimized release build signed for Android installation.
+            - **`CorinTv-release-signed.apk`**: Optimized release build ready for Android installation.
             - **`CorinTv-debug-signed.apk`**: Debug build with diagnostic logging enabled.
           files: |
             dist/CorinTv-release-signed.apk

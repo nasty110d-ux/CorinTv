@@ -46,13 +46,11 @@ During each GitHub Actions run, the workflow automatically:
 
 ## How to Download Your Built APK from GitHub
 
-1. Push your code to GitHub and open the **Actions** tab in your GitHub repository.
-2. Select the **CorinTv Android CI & Release APK Build** workflow.
-3. Click **Run workflow** (or select the latest completed commit run).
-4. Scroll to the **Artifacts** section at the bottom of the run summary and download **`CorinTv-Signed-APKs`**, which contains:
+1. Push your code to `main` / `master` (or trigger **Actions → CorinTv Android CI & Release APK Build → Run workflow**).
+2. Open the **Releases** section on the right sidebar of your GitHub repository — every build automatically publishes the latest release with:
    - `CorinTv-release-signed.apk` (recommended for everyday installation)
    - `CorinTv-debug-signed.apk`
-5. You can also check **"Publish a GitHub Release with signed APKs"** when running the workflow manually (or push a tag like `git tag v1.0.0 && git push origin v1.0.0`) to publish the APKs directly to your repository's **Releases** page.
+3. You can also download the **`CorinTv-Signed-APKs`** zip from the **Artifacts** section of any workflow run in the **Actions** tab.
 
 ---
 

@@ -30,6 +30,7 @@ import com.example.core.sources.ExtensionMarketSnapshot
 import com.example.core.sources.HomeCatalogBundle
 import com.example.core.sources.MarketExtensionItem
 import com.example.core.sources.MediaCatalogRepository
+import com.example.core.sources.NuvioJsRunner
 import com.example.core.sources.PreferredAudioOption
 import com.example.core.sources.ReadOnlyRepoSummary
 import com.example.core.sources.ResolutionOrder
@@ -244,6 +245,29 @@ class CorinViewModel(
 
     fun selectHomeProvider(providerName: String) {
         _activeHomeProvider.value = providerName
+        if (providerName != "All Sources") {
+            val bundle = (_homeState.value as? UiState.Success)?.data
+            val isCinemetaChoice = providerName.contains("cinemeta", ignoreCase = true) ||
+                providerName.contains("official", ignoreCase = true)
+            val hasMatches = bundle != null && (
+                bundle.spotlight +
+                    bundle.trendingMovies +
+                    bundle.popularSeries +
+                    bundle.asianDramas +
+                    bundle.trendingAnime
+                ).any { media ->
+                    if (isCinemetaChoice) {
+                        media.sourceOrigin.contains("cinemeta", ignoreCase = true) ||
+                            media.sourceOrigin.contains("anilist", ignoreCase = true) ||
+                            media.sourceOrigin.equals(providerName, ignoreCase = true)
+                    } else {
+                        media.sourceOrigin.equals(providerName, ignoreCase = true)
+                    }
+                }
+            if (!hasMatches) {
+                refreshHome()
+            }
+        }
     }
 
     fun updateExploreFilter(transform: (ExploreFilterState) -> ExploreFilterState) {
@@ -1242,7 +1266,7 @@ class CorinViewModel(
                 return@launch
             }
 
-            if (item.isPlayableNative) {
+            if (item.sourceType != SourceType.REPO_PREVIEW && item.isPlayableNative) {
                 importSmartLink(item.installUrl, item.name)
             } else {
                 val cats = item.categories.take(3).joinToString(" · ")
@@ -1259,7 +1283,7 @@ class CorinViewModel(
                     priority = 60
                 )
                 if (res.isSuccess) {
-                    postBanner("Installed \"${item.name}\"")
+                    postBanner("Installed \"${item.name}\" (${item.engine.label})")
                 } else {
                     postBanner("Could not install \"${item.name}\": ${res.exceptionOrNull()?.localizedMessage}")
                 }
@@ -1285,11 +1309,11 @@ class CorinViewModel(
         viewModelScope.launch {
             val existingUrls = currentSources()
                 .filterNot { ExtensionMarketEngine.isParentRepo(it) }
-                .map { it.url.trim().trimEnd('/').lowercase() }
+                .map { NuvioJsRunner.stripScriptQueryParam(it.url).lowercase() }
                 .toMutableSet()
             var addedCount = 0
             items.forEach { item ->
-                val cleanInstallUrl = item.installUrl.trim().trimEnd('/').lowercase()
+                val cleanInstallUrl = NuvioJsRunner.stripScriptQueryParam(item.installUrl).lowercase()
                 if (cleanInstallUrl in existingUrls) return@forEach
                 val cats = item.categories.take(3).joinToString(" · ")
                 val desc = buildString {
@@ -1299,7 +1323,7 @@ class CorinViewModel(
                 }
                 val res = cloudRepo.addSource(
                     name = item.name,
-                    sourceType = item.sourceType,
+                    sourceType = SourceType.REPO_PREVIEW,
                     url = item.installUrl,
                     description = desc,
                     priority = 60
@@ -1320,9 +1344,9 @@ class CorinViewModel(
         if (items.isEmpty()) return
         viewModelScope.launch {
             val installed = currentSources().filterNot { ExtensionMarketEngine.isParentRepo(it) }
-            val targetUrls = items.map { it.installUrl.trim().trimEnd('/').lowercase() }.toSet()
+            val targetUrls = items.map { NuvioJsRunner.stripScriptQueryParam(it.installUrl).lowercase() }.toSet()
             val toRemove = installed.filter {
-                it.url.trim().trimEnd('/').lowercase() in targetUrls
+                NuvioJsRunner.stripScriptQueryParam(it.url).lowercase() in targetUrls
             }
             if (toRemove.isEmpty()) {
                 postBanner("No sub-providers from this repository are installed")

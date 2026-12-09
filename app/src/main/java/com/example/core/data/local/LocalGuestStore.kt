@@ -125,7 +125,7 @@ class LocalGuestStore(
                     avatarKey = "coral_cinema",
                     kidsMode = false,
                     pinCode = null,
-                    preferredAudioLang = "original",
+                    preferredAudioLang = "hi",
                     preferredSubLang = "en",
                     autoDeleteHours = 48L,
                     createdAtMs = now,
@@ -138,7 +138,7 @@ class LocalGuestStore(
         val starterStreamPlayUrl = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json#streamplay?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fvidsrc.js"
         val starterAniVortexUrl = "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json#hianime?script=https%3A%2F%2Fraw.githubusercontent.com%2FNuvioPlugin%2FAll-in-One-Nuvio%2Frefs%2Fheads%2Fmain%2Fproviders%2Fhianime.js"
 
-        if (seedDefaultCatalog || dao.getSource("cinemeta_official") == null || dao.getSource("starter_nuvio_moviebox") == null) {
+        if (seedDefaultCatalog) {
             val defaultEntities = listOf(
                 LocalSourceEntity(
                     id = "cinemeta_official",
@@ -194,12 +194,34 @@ class LocalGuestStore(
                     priority = 16L,
                     createdAtMs = now,
                     updatedAtMs = now
+                ),
+                LocalSourceEntity(
+                    id = "nuvioplugin_repo",
+                    name = "NuvioPlugin (nuvioplugin.com)",
+                    sourceType = SourceType.REPO_PREVIEW.name,
+                    url = "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/manifest.json",
+                    description = "Nuvio Repository • Browse & install Nuvio JS providers",
+                    enabled = true,
+                    priority = 95L,
+                    createdAtMs = now,
+                    updatedAtMs = now
+                ),
+                LocalSourceEntity(
+                    id = "cloudstream_phisher_repo",
+                    name = "CloudStreamRepo (cloudstreamrepo.com)",
+                    sourceType = SourceType.REPO_PREVIEW.name,
+                    url = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json",
+                    description = "CloudStream Repository • Browse & install CloudStream sub-providers",
+                    enabled = true,
+                    priority = 96L,
+                    createdAtMs = now,
+                    updatedAtMs = now
                 )
             )
             defaultEntities.forEach { entity ->
                 val existing = dao.getSource(entity.id)
-                if (existing == null || existing.url.contains("tapframe/nuvio-providers") || existing.url.contains("castletv.js")) {
-                    dao.upsertSource(entity.copy(enabled = existing?.enabled ?: true))
+                if (existing == null) {
+                    dao.upsertSource(entity)
                 }
             }
         }
@@ -223,7 +245,7 @@ class LocalGuestStore(
                 avatarKey = avatarKey.take(40).ifBlank { "coral_cinema" },
                 kidsMode = kidsMode,
                 pinCode = pinCode?.trim()?.filter { it.isDigit() }?.take(4)?.takeIf { it.isNotEmpty() },
-                preferredAudioLang = "original",
+                preferredAudioLang = "hi",
                 preferredSubLang = "en",
                 autoDeleteHours = autoDeleteHours.coerceIn(0L, 720L),
                 createdAtMs = now,

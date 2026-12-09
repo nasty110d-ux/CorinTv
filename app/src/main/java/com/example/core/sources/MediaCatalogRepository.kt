@@ -160,11 +160,16 @@ class MediaCatalogRepository(
             return@coroutineScope HomeCatalogBundle()
         }
 
-        val hasCinemeta = catalogAddons.isNotEmpty()
+        val hasCinemeta = catalogAddons.any { isCinemetaSource(it) || isOfficialAllInOneSource(it) }
         val customAddons = catalogAddons.filter {
             SourceType.fromRaw(it.sourceType) == SourceType.STREMIO_ADDON &&
                 !isCinemetaSource(it) &&
                 !isOfficialAllInOneSource(it)
+        }
+        val activeRepoSubProviders = userSources.filter {
+            it.enabled &&
+                SourceType.fromRaw(it.sourceType) == SourceType.REPO_PREVIEW &&
+                !ExtensionMarketEngine.isParentRepo(it)
         }
 
         val moviesDeferred = if (hasCinemeta) {
@@ -184,39 +189,79 @@ class MediaCatalogRepository(
             async { stremio.fetchCatalogsFromAddon(src.name, src.url) }
         }
 
+        // Real-time Nuvio & CloudStream Home catalogs per enabled provider
+        val repoHomeDeferred = activeRepoSubProviders.map { src ->
+            async {
+                when {
+                    RealTimeProviderClient.isMovieBoxProvider(src.name) ->
+                        realTimeProviders.fetchMovieBoxHomeCatalog(src.name)
+                    RealTimeProviderClient.isCastleProvider(src.name) ->
+                        realTimeProviders.fetchCastleHomeCatalog(src.name)
+                    RealTimeProviderClient.isAnimeProvider(src.name) ->
+                        realTimeProviders.searchJikanAnime("", src.name)
+                    else -> {
+                        // Other CloudStream / Nuvio providers (StreamPlay, HDHub4u, VegaMovies, etc.)
+                        val mbItems = realTimeProviders.fetchMovieBoxHomeCatalog(src.name)
+                        if (mbItems.isNotEmpty()) mbItems
+                        else realTimeProviders.fetchCastleHomeCatalog(src.name)
+                    }
+                }
+            }
+        }
+
         val cinemetaMovies = moviesDeferred?.await().orEmpty()
         val cinemetaSeries = seriesDeferred?.await().orEmpty()
         val cinemetaDramas = dramaDeferred?.await().orEmpty()
         val cinemetaAnime = animeDeferred?.await().orEmpty()
         val customItems = customCatalogDeferred.awaitAll().flatten()
+        val repoItems = repoHomeDeferred.awaitAll().flatten()
 
-        val customMovies = customItems.filter { it.type == MediaType.MOVIE }
-        val customSeries = customItems.filter { it.type == MediaType.SERIES }
-        val customAnime = customItems.filter { it.type == MediaType.ANIME }
+        val allExtraItems = customItems + repoItems
+        val extraMovies = allExtraItems.filter { it.type == MediaType.MOVIE }
+        val extraSeries = allExtraItems.filter { it.type == MediaType.SERIES }
+        val extraDramas = allExtraItems.filter { it.type == MediaType.DRAMA }
+        val extraAnime = allExtraItems.filter { it.type == MediaType.ANIME }
 
-        val movies = deduplicate(cinemetaMovies + customMovies)
-        val series = deduplicate(cinemetaSeries + customSeries)
-        val dramas = deduplicate(cinemetaDramas)
-        val anime = deduplicate(cinemetaAnime + customAnime)
+        val movies = deduplicateBySourceAndTitle(repoItems.filter { it.type == MediaType.MOVIE } + cinemetaMovies + customItems.filter { it.type == MediaType.MOVIE })
+        val series = deduplicateBySourceAndTitle(repoItems.filter { it.type == MediaType.SERIES } + cinemetaSeries + customItems.filter { it.type == MediaType.SERIES })
+        val dramas = deduplicateBySourceAndTitle(extraDramas + cinemetaDramas)
+        val anime = deduplicateBySourceAndTitle(repoItems.filter { it.type == MediaType.ANIME } + cinemetaAnime + customItems.filter { it.type == MediaType.ANIME })
 
+        // Ensure Spotlight contains items from every active source so switching source dropdown always has hero cards!
         val spotlight = buildList {
+            repoItems.groupBy { it.sourceOrigin.lowercase() }.values.forEach { list ->
+                list.firstOrNull()?.let { add(it) }
+                list.getOrNull(1)?.let { add(it) }
+            }
+            customItems.groupBy { it.sourceOrigin.lowercase() }.values.forEach { list ->
+                list.firstOrNull()?.let { add(it) }
+            }
             movies.firstOrNull()?.let { add(it) }
             series.firstOrNull()?.let { add(it) }
             anime.firstOrNull()?.let { add(it) }
-            movies.getOrNull(1)?.let { add(it) }
-            series.getOrNull(1)?.let { add(it) }
             dramas.firstOrNull()?.let { add(it) }
-        }.distinctBy { it.id }
+        }.distinctBy { "${it.id}_${it.sourceOrigin}" }.take(14)
 
         HomeCatalogBundle(
             spotlight = spotlight,
             openCinemaPlayable = emptyList(),
-            trendingMovies = movies,
-            popularSeries = series,
+            trendingMovies = movies.ifEmpty { extraMovies },
+            popularSeries = series.ifEmpty { extraSeries },
             asianDramas = dramas,
             trendingAnime = anime,
             airingToday = emptyList()
         )
+    }
+
+    private fun deduplicateBySourceAndTitle(items: List<CanonicalMedia>): List<CanonicalMedia> {
+        val seen = linkedMapOf<String, CanonicalMedia>()
+        for (item in items) {
+            val key = "${item.sourceOrigin.lowercase()}_${item.title.lowercase().replace(Regex("[^a-z0-9]"), "")}_${item.type.name}"
+            if (!seen.containsKey(key)) {
+                seen[key] = item
+            }
+        }
+        return seen.values.toList()
     }
 
     suspend fun unifiedSearch(
@@ -229,7 +274,7 @@ class MediaCatalogRepository(
             return@coroutineScope emptyList()
         }
 
-        val hasCinemeta = catalogAddons.isNotEmpty()
+        val hasCinemeta = catalogAddons.any { isCinemetaSource(it) || isOfficialAllInOneSource(it) }
         val customAddons = catalogAddons.filter {
             SourceType.fromRaw(it.sourceType) == SourceType.STREMIO_ADDON &&
                 !isCinemetaSource(it) &&
@@ -316,7 +361,7 @@ class MediaCatalogRepository(
             )
         }
 
-        val hasCinemeta = catalogAddons.isNotEmpty()
+        val hasCinemeta = catalogAddons.any { isCinemetaSource(it) || isOfficialAllInOneSource(it) }
         val customAddons = catalogAddons.filter {
             SourceType.fromRaw(it.sourceType) == SourceType.STREMIO_ADDON &&
                 !isCinemetaSource(it) &&
@@ -376,12 +421,26 @@ class MediaCatalogRepository(
             }
         } else null
 
-        // Launch real-time per-provider search calls in parallel for MovieBox (Web), Castle TV, and Anime providers!
+        // Launch real-time per-provider search calls in parallel across MovieBox (Web), Castle TV, Anime, and CloudStream/Nuvio!
         val repoProviderDeferredMap = activeRepoProviders.associate { (providerName, _) ->
             providerName to async {
-                if (clean.isBlank()) {
-                    emptyList()
-                } else when {
+                when {
+                    clean.isBlank() -> when {
+                        RealTimeProviderClient.isMovieBoxProvider(providerName) ->
+                            realTimeProviders.fetchMovieBoxHomeCatalog(providerName)
+                                .let { list -> if (categoryFilter != null) list.filter { it.type == categoryFilter } else list }
+                        RealTimeProviderClient.isCastleProvider(providerName) ->
+                            realTimeProviders.fetchCastleHomeCatalog(providerName)
+                                .let { list -> if (categoryFilter != null) list.filter { it.type == categoryFilter } else list }
+                        RealTimeProviderClient.isAnimeProvider(providerName) ->
+                            realTimeProviders.searchJikanAnime("", providerName)
+                                .let { list -> if (categoryFilter != null) list.filter { it.type == categoryFilter } else list }
+                        else -> {
+                            val items = realTimeProviders.fetchMovieBoxHomeCatalog(providerName)
+                                .ifEmpty { realTimeProviders.fetchCastleHomeCatalog(providerName) }
+                            if (categoryFilter != null) items.filter { it.type == categoryFilter } else items
+                        }
+                    }
                     RealTimeProviderClient.isMovieBoxProvider(providerName) ->
                         realTimeProviders.searchMovieBox(clean, providerName, categoryFilter)
                     RealTimeProviderClient.isCastleProvider(providerName) ->
@@ -389,7 +448,11 @@ class MediaCatalogRepository(
                     RealTimeProviderClient.isAnimeProvider(providerName) ->
                         realTimeProviders.searchJikanAnime(clean, providerName)
                             .let { list -> if (categoryFilter != null) list.filter { it.type == categoryFilter } else list }
-                    else -> emptyList()
+                    else -> {
+                        val mb = realTimeProviders.searchMovieBox(clean, providerName, categoryFilter)
+                        if (mb.isNotEmpty()) mb
+                        else realTimeProviders.searchCastle(clean, providerName, categoryFilter)
+                    }
                 }
             }
         }

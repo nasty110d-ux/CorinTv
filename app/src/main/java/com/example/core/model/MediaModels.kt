@@ -119,6 +119,8 @@ data class SearchSourceGroup(
     val sourceName: String,
     val engineLabel: String,
     val isStreamReady: Boolean = true,
+    val isCatalogOnly: Boolean = false,
+    val errorMessage: String? = null,
     val items: List<CanonicalMedia> = emptyList()
 )
 
@@ -127,7 +129,8 @@ data class GroupedSearchBundle(
     val searchedSourceCount: Int = 0,
     val matchedSourceCount: Int = 0,
     val groups: List<SearchSourceGroup> = emptyList(),
-    val browseOnlyRepoNames: List<String> = emptyList()
+    val browseOnlyRepoNames: List<String> = emptyList(),
+    val isSearchingMore: Boolean = false
 )
 
 data class ExternalSubtitleTrack(

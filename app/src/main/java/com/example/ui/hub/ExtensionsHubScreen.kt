@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radio
@@ -51,11 +53,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -125,6 +130,8 @@ fun ExtensionsHubScreen(
     onUninstallAllSubProviders: (List<MarketExtensionItem>) -> Unit = {},
     onImportSmartLink: (url: String, customName: String) -> Unit,
     onToggleSource: (String, Boolean) -> Unit,
+    onEnableAllSources: () -> Unit = {},
+    onDisableAllSources: () -> Unit = {},
     onDeleteSource: (String) -> Unit,
     onInspectRepo: (MediaSourceDoc) -> Unit = {},
     onDismissInspectedRepo: () -> Unit = {},
@@ -166,6 +173,7 @@ fun ExtensionsHubScreen(
 
     var showFilterDialog by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAdvancedSettings by remember { mutableStateOf(false) }
     var selectedDetailExt by remember { mutableStateOf<MarketExtensionItem?>(null) }
 
     val isOfficialEnabled = remember(sources) {
@@ -809,18 +817,61 @@ fun ExtensionsHubScreen(
                 }
 
                 MarketSectionTab.INSTALLED -> {
+                    val enabledCount = installedEntries.count { it.enabled }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 36.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         item(key = "installed_toolbar") {
-                            Text(
-                                text = "Installed (${filteredInstalled.size})",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Providers (${filteredInstalled.size})",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = "$enabledCount active",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (installedEntries.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = onEnableAllSources,
+                                            enabled = enabledCount < installedEntries.size,
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("ext_enable_all_btn")
+                                        ) {
+                                            Text("Enable All", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = onDisableAllSources,
+                                            enabled = enabledCount > 0,
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("ext_disable_all_btn")
+                                        ) {
+                                            Text("Disable All", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (filteredInstalled.isEmpty()) {
@@ -835,13 +886,13 @@ fun ExtensionsHubScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "No extensions installed yet",
+                                            text = "No providers installed yet",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Turn on CorinTv Official in Discover, pick an extension from the market, or tap + to add your own link.",
+                                            text = "Turn on CorinTv Built-In in Discover, install from Repos, or tap + to add your own link.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -859,6 +910,102 @@ fun ExtensionsHubScreen(
                                     onToggle = { onToggleSource(src.id, it) },
                                     onDelete = { onDeleteSource(src.id) }
                                 )
+                            }
+                        }
+
+                        // Optional expandable Advanced settings section separated from everyday switches
+                        item(key = "installed_advanced_settings") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showAdvancedSettings = !showAdvancedSettings }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                                            .testTag("ext_advanced_toggle"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Advanced settings",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Icon(
+                                            imageVector = if (showAdvancedSettings) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = if (showAdvancedSettings) "Collapse advanced settings" else "Expand advanced settings",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    AnimatedVisibility(visible = showAdvancedSettings) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = onProbeAllHealth,
+                                                    enabled = !isCheckingHealth,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("ext_health_check_btn")
+                                                ) {
+                                                    Icon(Icons.Rounded.MonitorHeart, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(if (isCheckingHealth) "Checking…" else "Health check", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = onCheckForUpdates,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("ext_refresh_cache_btn")
+                                                ) {
+                                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Refresh cache", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                                    Text(
+                                                        text = "Auto-refresh repositories",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = "Sync repository manifests on app launch",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = autoUpdateExtensions,
+                                                    onCheckedChange = onSetAutoUpdateExtensions
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

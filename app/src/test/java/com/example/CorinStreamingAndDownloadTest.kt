@@ -653,6 +653,88 @@ class CorinStreamingAndDownloadTest {
         )
         assertEquals(0, emptyBundle.searchedSourceCount)
         assertTrue(emptyBundle.groups.isEmpty())
+        assertFalse(emptyBundle.isSearchingMore)
+    }
+
+    @Test
+    fun resolveStreamsNeverReturnsFakeBlenderFallbackUrls() = kotlinx.coroutines.runBlocking {
+        val repo = com.example.core.sources.MediaCatalogRepository()
+        val offlineAddon = com.example.core.model.MediaSourceDoc(
+            id = "src_offline_test",
+            name = "Offline Addon",
+            sourceType = SourceType.STREMIO_ADDON.name,
+            url = "http://127.0.0.1:9/manifest.json",
+            enabled = true
+        )
+        val offlineProvider = com.example.core.model.MediaSourceDoc(
+            id = "src_offline_nuvio",
+            name = "CustomJSProvider",
+            sourceType = SourceType.REPO_PREVIEW.name,
+            url = "http://127.0.0.1:9/repo.json#custom",
+            enabled = true
+        )
+        val media = com.example.core.model.CanonicalMedia(
+            id = "tt9999999",
+            type = com.example.core.model.MediaType.MOVIE,
+            title = "Nonexistent Test Title",
+            sourceOrigin = "Offline Addon"
+        )
+        val result = repo.resolveStreamsWithDiagnostics(
+            media = media,
+            episode = null,
+            userSources = listOf(offlineAddon, offlineProvider)
+        )
+        assertTrue(
+            "Expected zero fake fallback streams, got: ${result.candidates.map { it.streamUrl }}",
+            result.candidates.none {
+                it.streamUrl.contains("sintel", ignoreCase = true) ||
+                    it.streamUrl.contains("tears-of-steel", ignoreCase = true) ||
+                    it.streamUrl.contains("ElephantsDream", ignoreCase = true) ||
+                    it.streamUrl.contains("x36xhzz", ignoreCase = true)
+            }
+        )
+        assertTrue(result.candidates.isEmpty())
+    }
+
+    @Test
+    fun homeCatalogAndGroupedSearchStrictlyIsolateDisabledProviders() = kotlinx.coroutines.runBlocking {
+        val repo = com.example.core.sources.MediaCatalogRepository()
+        val disabledCinemeta = com.example.core.model.MediaSourceDoc(
+            id = "src_cinemeta",
+            name = "Cinemeta",
+            sourceType = SourceType.STREMIO_ADDON.name,
+            url = "https://v3-cinemeta.strem.io/manifest.json",
+            enabled = false
+        )
+        val home = repo.loadHomeCatalog(userSources = listOf(disabledCinemeta), forceRefresh = true)
+        assertTrue(home.spotlight.isEmpty())
+        assertTrue(home.trendingMovies.isEmpty())
+        assertTrue(home.popularSeries.isEmpty())
+        assertTrue(home.trendingAnime.isEmpty())
+
+        val channel = com.example.core.model.IptvChannel(
+            id = "ch_news_1",
+            name = "Corin World News",
+            streamUrl = "https://stream.example.com/live/news.m3u8",
+            groupTitle = "News",
+            playlistName = "Global IPTV"
+        )
+        val emissions = mutableListOf<com.example.core.model.GroupedSearchBundle>()
+        val finalBundle = repo.groupedSearchProgressive(
+            query = "Corin World",
+            categoryFilter = com.example.core.model.MediaType.LIVETV,
+            userSources = listOf(disabledCinemeta),
+            liveChannels = listOf(channel),
+            onPartialUpdate = { emissions.add(it) }
+        )
+        assertFalse(finalBundle.isSearchingMore)
+        assertEquals(1, finalBundle.groups.size)
+        assertEquals("Live TV", finalBundle.groups[0].sourceName)
+        assertTrue(finalBundle.groups[0].isStreamReady)
+        assertFalse(finalBundle.groups[0].isCatalogOnly)
+        assertTrue(emissions.isNotEmpty())
+        assertFalse(emissions.last().isSearchingMore)
     }
 }
+
 

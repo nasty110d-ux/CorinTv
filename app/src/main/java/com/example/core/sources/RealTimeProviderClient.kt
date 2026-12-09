@@ -8,9 +8,11 @@ import com.example.core.model.MediaType
 import com.example.core.model.StreamCandidate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,18 +41,34 @@ import javax.crypto.spec.SecretKeySpec
 class RealTimeProviderClient {
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(6, 2, TimeUnit.MINUTES))
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 48
+                maxRequestsPerHost = 10
+            }
+        )
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(9, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(10, 3, TimeUnit.MINUTES))
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    // Bounded in-memory caches for network & storage optimization
-    private val searchCache = ConcurrentHashMap<String, List<CanonicalMedia>>()
-    private val streamCache = ConcurrentHashMap<String, List<StreamCandidate>>()
+    private data class CachedItems(
+        val items: List<CanonicalMedia>,
+        val timestampMs: Long = System.currentTimeMillis()
+    )
+
+    private data class CachedStreams(
+        val streams: List<StreamCandidate>,
+        val timestampMs: Long = System.currentTimeMillis()
+    )
+
+    // Bounded TTL in-memory caches for network & storage optimization
+    private val searchCache = ConcurrentHashMap<String, CachedItems>()
+    private val streamCache = ConcurrentHashMap<String, CachedStreams>()
 
     @Volatile
     private var cachedMovieBoxToken: String? = null
@@ -68,6 +86,8 @@ class RealTimeProviderClient {
 
     companion object {
         private const val TAG = "RealTimeProviderClient"
+        private const val SEARCH_CACHE_TTL_MS = 180_000L
+        private const val STREAM_CACHE_TTL_MS = 300_000L
 
         // MovieBox constants (synced with NuvioPlugin/All-in-One-Nuvio moviebox.js)
         private val MOVIEBOX_HOSTS = listOf(
@@ -110,9 +130,39 @@ class RealTimeProviderClient {
         }
     }
 
-    private fun trimCachesIfNeeded() {
-        if (searchCache.size > 40) searchCache.clear()
-        if (streamCache.size > 40) streamCache.clear()
+    fun clearCaches() {
+        searchCache.clear()
+        streamCache.clear()
+    }
+
+    private fun getCachedItems(key: String): List<CanonicalMedia>? {
+        val entry = searchCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.timestampMs > SEARCH_CACHE_TTL_MS) {
+            searchCache.remove(key)
+            return null
+        }
+        return entry.items.takeIf { it.isNotEmpty() }
+    }
+
+    private fun putCachedItems(key: String, items: List<CanonicalMedia>) {
+        if (items.isEmpty()) return
+        if (searchCache.size > 60) searchCache.clear()
+        searchCache[key] = CachedItems(items)
+    }
+
+    private fun getCachedStreams(key: String): List<StreamCandidate>? {
+        val entry = streamCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.timestampMs > STREAM_CACHE_TTL_MS) {
+            streamCache.remove(key)
+            return null
+        }
+        return entry.streams.takeIf { it.isNotEmpty() }
+    }
+
+    private fun putCachedStreams(key: String, streams: List<StreamCandidate>) {
+        if (streams.isEmpty()) return
+        if (streamCache.size > 60) streamCache.clear()
+        streamCache[key] = CachedStreams(streams)
     }
 
     // =========================================================================
@@ -268,7 +318,7 @@ class RealTimeProviderClient {
     ): List<CanonicalMedia> = withContext(Dispatchers.IO) {
         val effectiveQuery = query.trim().ifBlank { "Top" }
         val cacheKey = "mb_${providerLabel}_${effectiveQuery.lowercase()}_${categoryFilter?.name.orEmpty()}"
-        searchCache[cacheKey]?.let { if (it.isNotEmpty()) return@withContext it }
+        getCachedItems(cacheKey)?.let { return@withContext it }
 
         val body = JSONObject().apply {
             put("page", 1)
@@ -330,10 +380,7 @@ class RealTimeProviderClient {
             }
         }
         val deduplicated = items.distinctBy { it.id }
-        if (deduplicated.isNotEmpty()) {
-            trimCachesIfNeeded()
-            searchCache[cacheKey] = deduplicated
-        }
+        putCachedItems(cacheKey, deduplicated)
         deduplicated
     }
 
@@ -386,7 +433,7 @@ class RealTimeProviderClient {
         val seNum = if (isSeries) (episode?.seasonNumber ?: 1) else 0
         val epNum = if (isSeries) (episode?.episodeNumber ?: 1) else 0
         val cacheKey = "mb_stream_${media.id}_${media.title}_${seNum}_$epNum"
-        streamCache[cacheKey]?.let { if (it.isNotEmpty()) return@withContext it }
+        getCachedStreams(cacheKey)?.let { return@withContext it }
 
         val subjectId = if (media.id.startsWith("mb_")) {
             media.id.removePrefix("mb_")
@@ -427,79 +474,81 @@ class RealTimeProviderClient {
         }
         subjectTargets.add(0, subjectId to originalLang)
 
-        val candidates = mutableListOf<StreamCandidate>()
-        for ((targetSubId, langLabel) in subjectTargets.take(4)) {
-            val (playRoot, _) = executeMovieBoxRequest(
-                method = "GET",
-                pathOrUrl = "/wefeed-mobile-bff/subject-api/play-info?subjectId=$targetSubId&se=$seNum&ep=$epNum"
-            ) ?: continue
-            val playData = playRoot?.optJSONObject("data") ?: continue
-            val streamsArr = playData.optJSONArray("streams")
-            if (streamsArr != null && streamsArr.length() > 0) {
-                for (i in 0 until streamsArr.length()) {
-                    val s = streamsArr.optJSONObject(i) ?: continue
-                    val streamUrl = s.optString("url", "").trim()
-                    if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) continue
-                    val rawQual = s.optString("resolutions", s.optString("quality", "1080p")).trim()
-                    val qualDigits = Regex("(\\d{3,4})").find(rawQual)?.groupValues?.getOrNull(1)
-                    val quality = if (qualDigits != null) "${qualDigits}p" else "1080p"
-                    val signCookie = s.optString("signCookie", "").trim()
-                    val headers = mutableMapOf(
-                        "Referer" to "https://api3.aoneroom.com",
-                        "User-Agent" to MOVIEBOX_UA
-                    )
-                    if (signCookie.isNotBlank()) headers["Cookie"] = signCookie
-
-                    candidates.add(
-                        StreamCandidate(
-                            id = "mb_${targetSubId}_${i}_${streamUrl.hashCode()}",
-                            title = "${media.title}${if (seNum > 0) " S${seNum}E$epNum" else ""} ($langLabel) • $quality",
-                            streamUrl = streamUrl,
-                            sourceName = providerLabel,
-                            quality = quality,
-                            language = langLabel,
-                            headers = headers,
-                            latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(15L),
-                            isHealthy = true
-                        )
-                    )
-                }
-            }
-            val detectors = playData.optJSONArray("resourceDetectors")
-            if (detectors != null) {
-                for (d in 0 until detectors.length()) {
-                    val resList = detectors.optJSONObject(d)?.optJSONArray("resolutionList") ?: continue
-                    for (r in 0 until resList.length()) {
-                        val v = resList.optJSONObject(r) ?: continue
-                        val link = v.optString("resourceLink", "").trim()
-                        if (!link.startsWith("http://") && !link.startsWith("https://")) continue
-                        val resLabel = v.optString("resolution", "720").trim().removeSuffix("p") + "p"
-                        candidates.add(
-                            StreamCandidate(
-                                id = "mb_det_${targetSubId}_${r}_${link.hashCode()}",
-                                title = "${media.title}${if (seNum > 0) " S${seNum}E$epNum" else ""} ($langLabel) • $resLabel",
-                                streamUrl = link,
-                                sourceName = providerLabel,
-                                quality = resLabel,
-                                language = langLabel,
-                                headers = mapOf(
-                                    "Referer" to "https://api3.aoneroom.com",
-                                    "User-Agent" to MOVIEBOX_UA
-                                ),
-                                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(15L),
-                                isHealthy = true
+        val candidates = coroutineScope {
+            subjectTargets.take(4).map { (targetSubId, langLabel) ->
+                async {
+                    val found = mutableListOf<StreamCandidate>()
+                    val (playRoot, _) = executeMovieBoxRequest(
+                        method = "GET",
+                        pathOrUrl = "/wefeed-mobile-bff/subject-api/play-info?subjectId=$targetSubId&se=$seNum&ep=$epNum"
+                    ) ?: return@async emptyList()
+                    val playData = playRoot?.optJSONObject("data") ?: return@async emptyList()
+                    val streamsArr = playData.optJSONArray("streams")
+                    if (streamsArr != null && streamsArr.length() > 0) {
+                        for (i in 0 until streamsArr.length()) {
+                            val s = streamsArr.optJSONObject(i) ?: continue
+                            val streamUrl = s.optString("url", "").trim()
+                            if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) continue
+                            val rawQual = s.optString("resolutions", s.optString("quality", "1080p")).trim()
+                            val qualDigits = Regex("(\\d{3,4})").find(rawQual)?.groupValues?.getOrNull(1)
+                            val quality = if (qualDigits != null) "${qualDigits}p" else "1080p"
+                            val signCookie = s.optString("signCookie", "").trim()
+                            val headers = mutableMapOf(
+                                "Referer" to "https://api3.aoneroom.com",
+                                "User-Agent" to MOVIEBOX_UA
                             )
-                        )
+                            if (signCookie.isNotBlank()) headers["Cookie"] = signCookie
+
+                            found.add(
+                                StreamCandidate(
+                                    id = "mb_${targetSubId}_${i}_${streamUrl.hashCode()}",
+                                    title = "${media.title}${if (seNum > 0) " S${seNum}E$epNum" else ""} ($langLabel) • $quality",
+                                    streamUrl = streamUrl,
+                                    sourceName = providerLabel,
+                                    quality = quality,
+                                    language = langLabel,
+                                    headers = headers,
+                                    latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(15L),
+                                    isHealthy = true
+                                )
+                            )
+                        }
                     }
+                    val detectors = playData.optJSONArray("resourceDetectors")
+                    if (detectors != null) {
+                        for (d in 0 until detectors.length()) {
+                            val resList = detectors.optJSONObject(d)?.optJSONArray("resolutionList") ?: continue
+                            for (r in 0 until resList.length()) {
+                                val v = resList.optJSONObject(r) ?: continue
+                                val link = v.optString("resourceLink", "").trim()
+                                if (!link.startsWith("http://") && !link.startsWith("https://")) continue
+                                val resLabel = v.optString("resolution", "720").trim().removeSuffix("p") + "p"
+                                found.add(
+                                    StreamCandidate(
+                                        id = "mb_det_${targetSubId}_${r}_${link.hashCode()}",
+                                        title = "${media.title}${if (seNum > 0) " S${seNum}E$epNum" else ""} ($langLabel) • $resLabel",
+                                        streamUrl = link,
+                                        sourceName = providerLabel,
+                                        quality = resLabel,
+                                        language = langLabel,
+                                        headers = mapOf(
+                                            "Referer" to "https://api3.aoneroom.com",
+                                            "User-Agent" to MOVIEBOX_UA
+                                        ),
+                                        latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(15L),
+                                        isHealthy = true
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    found
                 }
-            }
+            }.awaitAll().flatten()
         }
 
         val distinct = candidates.distinctBy { it.streamUrl }
-        if (distinct.isNotEmpty()) {
-            trimCachesIfNeeded()
-            streamCache[cacheKey] = distinct
-        }
+        putCachedStreams(cacheKey, distinct)
         distinct
     }
 
@@ -620,7 +669,7 @@ class RealTimeProviderClient {
     ): List<CanonicalMedia> = withContext(Dispatchers.IO) {
         val effectiveQuery = query.trim().ifBlank { "Avengers" }
         val cacheKey = "castle_${providerLabel}_${effectiveQuery.lowercase()}_${categoryFilter?.name.orEmpty()}"
-        searchCache[cacheKey]?.let { if (it.isNotEmpty()) return@withContext it }
+        getCachedItems(cacheKey)?.let { return@withContext it }
 
         val securityKey = getOrFetchCastleSecurityKey() ?: return@withContext emptyList()
         val encoded = URLEncoder.encode(effectiveQuery, "UTF-8")
@@ -679,10 +728,7 @@ class RealTimeProviderClient {
             )
         }
         val deduplicated = items.distinctBy { it.id }
-        if (deduplicated.isNotEmpty()) {
-            trimCachesIfNeeded()
-            searchCache[cacheKey] = deduplicated
-        }
+        putCachedItems(cacheKey, deduplicated)
         deduplicated
     }
 
@@ -732,7 +778,7 @@ class RealTimeProviderClient {
         val seNum = if (isSeries) (episode?.seasonNumber ?: 1) else 1
         val epNum = if (isSeries) (episode?.episodeNumber ?: 1) else 1
         val cacheKey = "castle_stream_${media.id}_${media.title}_${seNum}_$epNum"
-        streamCache[cacheKey]?.let { if (it.isNotEmpty()) return@withContext it }
+        getCachedStreams(cacheKey)?.let { return@withContext it }
 
         val securityKey = getOrFetchCastleSecurityKey() ?: return@withContext emptyList()
         val initialMovieId = if (media.id.startsWith("castle_")) {
@@ -841,6 +887,7 @@ class RealTimeProviderClient {
             }
         }
 
+        val trackPayloads = mutableListOf<Pair<String, JSONObject>>()
         val tracksArr = matchedEpObj?.optJSONArray("tracks")
         if (tracksArr != null) {
             for (t in 0 until tracksArr.length()) {
@@ -863,7 +910,19 @@ class RealTimeProviderClient {
                         put("resolution", "2")
                         put("packageName", CASTLE_PKG)
                     }
-                    val resp = executeCastleDecryptedPost(getVideoUrl, body, securityKey)
+                    trackPayloads.add(langName to body)
+                }
+            }
+        }
+
+        if (trackPayloads.isNotEmpty()) {
+            coroutineScope {
+                trackPayloads.take(5).map { (langName, body) ->
+                    async {
+                        val resp = executeCastleDecryptedPost(getVideoUrl, body, securityKey)
+                        langName to resp
+                    }
+                }.awaitAll().forEach { (langName, resp) ->
                     parseVideoBlock(resp, langName)
                 }
             }
@@ -888,10 +947,7 @@ class RealTimeProviderClient {
         }
 
         val distinct = candidates.distinctBy { it.streamUrl }
-        if (distinct.isNotEmpty()) {
-            trimCachesIfNeeded()
-            streamCache[cacheKey] = distinct
-        }
+        putCachedStreams(cacheKey, distinct)
         distinct
     }
 
@@ -905,7 +961,7 @@ class RealTimeProviderClient {
     ): List<CanonicalMedia> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         val cacheKey = "jikan_${providerLabel}_${clean.lowercase()}"
-        searchCache[cacheKey]?.let { if (it.isNotEmpty()) return@withContext it }
+        getCachedItems(cacheKey)?.let { return@withContext it }
 
         val url = if (clean.isBlank()) {
             "https://api.jikan.moe/v4/top/anime?limit=18&sfw=true"
@@ -966,10 +1022,7 @@ class RealTimeProviderClient {
                     )
                 }
                 val distinct = list.distinctBy { it.id }
-                if (distinct.isNotEmpty()) {
-                    trimCachesIfNeeded()
-                    searchCache[cacheKey] = distinct
-                }
+                putCachedItems(cacheKey, distinct)
                 distinct
             }
         } catch (e: Exception) {
@@ -986,7 +1039,7 @@ class RealTimeProviderClient {
         providerLabel: String = "MovieBox (Web)"
     ): List<CanonicalMedia> = coroutineScope {
         val cacheKey = "mb_home_${providerLabel.lowercase()}"
-        searchCache[cacheKey]?.let { if (it.isNotEmpty()) return@coroutineScope it }
+        getCachedItems(cacheKey)?.let { return@coroutineScope it }
 
         val rankingJob = async { fetchMovieBoxRankingFeed(providerLabel) }
         val actionJob = async { searchMovieBox("Action", providerLabel, MediaType.MOVIE) }
@@ -1006,10 +1059,7 @@ class RealTimeProviderClient {
             .distinctBy { it.id }
             .map { it.copy(sourceOrigin = providerLabel) }
 
-        if (combined.isNotEmpty()) {
-            trimCachesIfNeeded()
-            searchCache[cacheKey] = combined
-        }
+        putCachedItems(cacheKey, combined)
         combined
     }
 
@@ -1071,7 +1121,7 @@ class RealTimeProviderClient {
         providerLabel: String = "Castle TV"
     ): List<CanonicalMedia> = coroutineScope {
         val cacheKey = "castle_home_${providerLabel.lowercase()}"
-        searchCache[cacheKey]?.let { if (it.isNotEmpty()) return@coroutineScope it }
+        getCachedItems(cacheKey)?.let { return@coroutineScope it }
 
         val movieJob = async { searchCastle("Avengers", providerLabel) }
         val dramaJob = async { searchCastle("Love", providerLabel) }
@@ -1082,10 +1132,7 @@ class RealTimeProviderClient {
             .distinctBy { it.id }
             .map { it.copy(sourceOrigin = providerLabel) }
 
-        if (combined.isNotEmpty()) {
-            trimCachesIfNeeded()
-            searchCache[cacheKey] = combined
-        }
+        putCachedItems(cacheKey, combined)
         combined
     }
 }

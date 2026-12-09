@@ -183,12 +183,12 @@ object SmartStreamRanker {
                 else -> 2
             }
             else -> when {
-                matchesPreferredAudio(candidate, preferred) ||
-                    (preferred == PreferredAudioOption.HI && matchesPreferredAudio(candidate, PreferredAudioOption.DUAL)) -> 0
+                matchesPreferredAudio(candidate, preferred) -> 0
+                preferred == PreferredAudioOption.HI && matchesPreferredAudio(candidate, PreferredAudioOption.DUAL) -> 1
                 matchesPreferredAudio(candidate, PreferredAudioOption.EN) ||
-                    matchesPreferredAudio(candidate, PreferredAudioOption.DUAL) -> 1
-                isOriginalOrMultiAudio(candidate) -> 2
-                else -> 3
+                    matchesPreferredAudio(candidate, PreferredAudioOption.DUAL) -> 2
+                isOriginalOrMultiAudio(candidate) -> 3
+                else -> 4
             }
         }
     }
@@ -211,8 +211,9 @@ object SmartStreamRanker {
             }
             else -> when (tier) {
                 0 -> "${preferred.label} (Preferred)"
-                1 -> "English (Fallback)"
-                2 -> "Original"
+                1 -> "Dual Audio (Hindi+Eng)"
+                2 -> "English (Fallback)"
+                3 -> "Original"
                 else -> candidate.language.ifBlank { "Original" }
             }
         }

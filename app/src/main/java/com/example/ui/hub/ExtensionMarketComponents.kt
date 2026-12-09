@@ -253,14 +253,14 @@ internal fun RankedMarketExtensionCard(
                     }
                 }
 
-                val primaryCategories = item.categories
-                    .filterNot { it.equals("Community", ignoreCase = true) }
-                    .take(2)
-                    .joinToString(" · ")
                 val subtitle = buildString {
                     append(item.engine.label)
+                    val primaryCategories = item.categories
+                        .filterNot { it.equals("Community", ignoreCase = true) }
+                        .take(2)
+                        .joinToString(" · ")
                     if (primaryCategories.isNotBlank()) append(" · $primaryCategories")
-                    else append(" · ${item.repoName}")
+                    else if (item.repoName.isNotBlank()) append(" · ${item.repoName}")
                 }
                 Text(
                     text = subtitle,
@@ -269,27 +269,6 @@ internal fun RankedMarketExtensionCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (isLiveReady) EmeraldOnline else MarketGold)
-                    )
-                    Text(
-                        text = if (isLiveReady) "Fast stream & download" else "Catalog & market repo",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (isLiveReady) EmeraldOnline else MarketGold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
 
             if (isInstalled) {
@@ -498,43 +477,43 @@ internal fun InstalledSourceCard(
 ) {
     val type = SourceType.fromRaw(source.sourceType)
     val isRepo = type == SourceType.REPO_PREVIEW && !source.url.contains("#")
-    val (icon, tint, badgeBg) = when (type) {
-        SourceType.STREMIO_ADDON -> Triple(Icons.Rounded.Extension, Color(0xFFFF5268), Color(0xFF3A131C))
-        SourceType.IPTV_M3U, SourceType.XTREAM_CODES -> Triple(Icons.Rounded.LiveTv, Color(0xFFE62E45), Color(0xFF3B1318))
-        SourceType.JELLYFIN, SourceType.PLEX, SourceType.WEBDAV -> Triple(Icons.Rounded.Dns, Color(0xFFF7C9B0), Color(0xFF301F1C))
-        SourceType.RADIO_RSS -> Triple(Icons.Rounded.Radio, MarketGold, Color(0xFF342119))
-        SourceType.REPO_PREVIEW -> Triple(Icons.Rounded.Security, MarketGold, Color(0xFF332018))
-        SourceType.DIRECT_STREAM -> Triple(Icons.Rounded.Link, Color(0xFFE8A98A), Color(0xFF2E1D1A))
+    val isSubProvider = type == SourceType.REPO_PREVIEW && source.url.contains("#")
+    val conciseCategory = when {
+        isSubProvider && source.url.contains("nuvio", true) -> "Nuvio"
+        isSubProvider && source.url.contains("cloudstream", true) -> "CloudStream"
+        isSubProvider -> "Provider"
+        source.url.contains("cinemeta", true) -> "Metadata catalog"
+        type == SourceType.STREMIO_ADDON -> "Stremio add-on"
+        else -> type.label
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+            .border(
+                1.dp,
+                if (source.enabled) MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+                else MaterialTheme.colorScheme.outline.copy(alpha = 0.08f),
+                RoundedCornerShape(16.dp)
+            )
             .clickable(enabled = isRepo, onClick = onInspect)
             .testTag("ext_provider_card_${source.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(badgeBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = type.label,
-                    tint = tint,
-                    modifier = Modifier.size(22.dp)
+            if (health != null) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (health.first) EmeraldOnline else MaterialTheme.colorScheme.error)
                 )
             }
 
@@ -544,61 +523,25 @@ internal fun InstalledSourceCard(
             ) {
                 Text(
                     text = source.name,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (source.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val isSubProvider = type == SourceType.REPO_PREVIEW && source.url.contains("#")
-                val friendlyType = when {
-                    isSubProvider && source.url.contains("nuvio", true) -> "Nuvio sub-provider"
-                    isSubProvider -> "Sub-provider"
-                    else -> type.label
-                }
-                val statusLine = when {
-                    health != null -> if (health.first) "$friendlyType · Online (${health.second}ms)" else "$friendlyType · Unreachable"
-                    else -> friendlyType
-                }
-                Text(
-                    text = statusLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = when {
-                        health?.first == true -> EmeraldOnline
-                        type == SourceType.REPO_PREVIEW -> MarketGold
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1
-                )
-                if (source.description.isNotBlank()) {
-                    Text(
-                        text = source.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (isRepo) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        Text(
-                            text = "Tap to inspect entries",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = accent
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(14.dp)
-                        )
+                val subtitle = buildString {
+                    append(conciseCategory)
+                    if (health != null) {
+                        append(if (health.first) " · ${health.second}ms" else " · Unreachable")
                     }
                 }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Switch(
@@ -617,7 +560,7 @@ internal fun InstalledSourceCard(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = "Remove ${source.name}",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

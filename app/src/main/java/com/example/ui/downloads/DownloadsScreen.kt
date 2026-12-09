@@ -1,7 +1,9 @@
 package com.example.ui.downloads
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,9 +29,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Downloading
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,13 +42,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -65,15 +75,25 @@ fun DownloadsScreen(
     BackHandler { onBack() }
 
     val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
     val bgColor = MaterialTheme.colorScheme.background
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val elevatedColor = MaterialTheme.colorScheme.surfaceVariant
+    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val elevatedColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val onBg = MaterialTheme.colorScheme.onBackground
     val onSurface = MaterialTheme.colorScheme.onSurface
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
 
+    var showTimerStrip by remember { mutableStateOf(false) }
+
+    val downloadingItems = remember(downloads) { downloads.filter { it.status == "DOWNLOADING" } }
+    val completedItems = remember(downloads) { downloads.filter { it.status == "COMPLETED" } }
+    val failedItems = remember(downloads) {
+        downloads.filter { it.status != "DOWNLOADING" && it.status != "COMPLETED" }
+    }
+
     val totalMb = downloads.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
     val timerOptions = listOf(0L to "Off", 24L to "24h", 48L to "48h", 168L to "7 Days")
+    val activeTimerLabel = timerOptions.firstOrNull { it.first == autoDeleteHours }?.second ?: "${autoDeleteHours}h"
 
     Column(
         modifier = Modifier
@@ -118,66 +138,100 @@ fun DownloadsScreen(
                         color = onBg
                     )
                     Text(
-                        text = "${downloads.size} saved · ${String.format("%.1f", totalMb)} MB",
+                        text = "${downloads.size} ${if (downloads.size == 1) "file" else "files"} · ${String.format("%.1f", totalMb)} MB",
                         style = MaterialTheme.typography.labelSmall,
                         color = secondary
                     )
                 }
             }
 
-            Surface(
-                onClick = onRunExpirySweep,
-                shape = RoundedCornerShape(50),
-                color = elevatedColor,
-                modifier = Modifier
-                    .height(40.dp)
-                    .testTag("downloads_sweep_button")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    onClick = { showTimerStrip = !showTimerStrip },
+                    shape = RoundedCornerShape(50),
+                    color = elevatedColor,
+                    modifier = Modifier.height(38.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CleaningServices,
-                        contentDescription = "Clean expired",
-                        tint = accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Clean",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = onSurface
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Timer,
+                            contentDescription = "Auto-delete timer",
+                            tint = secondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = activeTimerLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = onSurface
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onRunExpirySweep,
+                    shape = RoundedCornerShape(50),
+                    color = elevatedColor,
+                    modifier = Modifier
+                        .height(38.dp)
+                        .testTag("downloads_sweep_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CleaningServices,
+                            contentDescription = "Clean expired",
+                            tint = accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Clean",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = onSurface
+                        )
+                    }
                 }
             }
         }
 
-        // Smart Auto-Delete Timer strip
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "Auto-delete watched downloads after",
-                style = MaterialTheme.typography.labelMedium,
-                color = secondary
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(timerOptions) { (hrs, label) ->
-                    StreamLahFilterPill(
-                        label = label,
-                        selected = autoDeleteHours == hrs,
-                        onClick = { onChangeAutoDeleteHours(hrs) }
-                    )
+        // Collapsible Auto-Delete Timer Strip
+        AnimatedVisibility(visible = showTimerStrip) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Auto-delete watched downloads after",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = secondary
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(timerOptions) { (hrs, label) ->
+                        StreamLahFilterPill(
+                            label = label,
+                            selected = autoDeleteHours == hrs,
+                            onClick = {
+                                onChangeAutoDeleteHours(hrs)
+                                showTimerStrip = false
+                            }
+                        )
+                    }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
 
         if (downloads.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -201,143 +255,263 @@ fun DownloadsScreen(
                     Text(
                         text = "Save any movie or episode from its page to watch anytime without internet.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = secondary
+                        color = secondary,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(downloads, key = { it.id }) { item ->
-                    val sizeMb = item.sizeBytes / (1024.0 * 1024.0)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(surfaceColor)
-                            .clickable(enabled = item.status == "COMPLETED") { onPlayOffline(item) }
-                            .padding(12.dp)
-                            .testTag("download_row_${item.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        AsyncImage(
-                            model = item.posterUrl,
-                            contentDescription = item.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 58.dp, height = 82.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(elevatedColor)
+                if (downloadingItems.isNotEmpty()) {
+                    item(key = "section_downloading") {
+                        DownloadSectionTitle("Downloading (${downloadingItems.size})")
+                    }
+                    items(downloadingItems, key = { "dl_${it.id}" }) { item ->
+                        DownloadItemCard(
+                            item = item,
+                            accent = accent,
+                            onAccent = onAccent,
+                            surfaceColor = surfaceColor,
+                            elevatedColor = elevatedColor,
+                            onSurface = onSurface,
+                            secondary = secondary,
+                            onPlayOffline = { onPlayOffline(item) },
+                            onRetry = { onRetryDownload(item) },
+                            onDelete = { onDeleteDownload(item.id) }
                         )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (item.episodeTitle.isNotBlank()) {
-                                Text(
-                                    text = item.episodeTitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (item.status == "DOWNLOADING") {
-                                LinearProgressIndicator(
-                                    progress = { (item.progressPercent / 100f).coerceIn(0.02f, 1f) },
-                                    color = accent,
-                                    trackColor = elevatedColor,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(50))
-                                )
-                                Text(
-                                    text = "Downloading ${item.progressPercent}% · ${String.format("%.1f", sizeMb)} MB",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = accent
-                                )
-                            } else {
-                                val statusColor = if (item.status == "COMPLETED") EmeraldOnline else MaterialTheme.colorScheme.error
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (item.status == "COMPLETED") Icons.Rounded.DownloadDone else Icons.Rounded.Downloading,
-                                        contentDescription = null,
-                                        tint = statusColor,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = if (item.status == "COMPLETED") {
-                                            "Ready offline · ${String.format("%.1f", sizeMb)} MB"
-                                        } else {
-                                            "Failed — tap Retry"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = statusColor
-                                    )
-                                }
-                            }
-                        }
-                        if (item.status == "COMPLETED") {
-                            Surface(
-                                onClick = { onPlayOffline(item) },
-                                shape = CircleShape,
-                                color = accent,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play offline",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        } else if (item.status == "FAILED") {
-                            Surface(
-                                onClick = { onRetryDownload(item) },
-                                shape = CircleShape,
-                                color = accent,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("download_retry_${item.id}")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Retry download",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                        IconButton(onClick = { onDeleteDownload(item.id) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete download",
-                                tint = secondary
-                            )
-                        }
+                    }
+                }
+
+                if (completedItems.isNotEmpty()) {
+                    item(key = "section_completed") {
+                        DownloadSectionTitle("Completed (${completedItems.size})")
+                    }
+                    items(completedItems, key = { "done_${it.id}" }) { item ->
+                        DownloadItemCard(
+                            item = item,
+                            accent = accent,
+                            onAccent = onAccent,
+                            surfaceColor = surfaceColor,
+                            elevatedColor = elevatedColor,
+                            onSurface = onSurface,
+                            secondary = secondary,
+                            onPlayOffline = { onPlayOffline(item) },
+                            onRetry = { onRetryDownload(item) },
+                            onDelete = { onDeleteDownload(item.id) }
+                        )
+                    }
+                }
+
+                if (failedItems.isNotEmpty()) {
+                    item(key = "section_failed") {
+                        DownloadSectionTitle("Failed (${failedItems.size})")
+                    }
+                    items(failedItems, key = { "fail_${it.id}" }) { item ->
+                        DownloadItemCard(
+                            item = item,
+                            accent = accent,
+                            onAccent = onAccent,
+                            surfaceColor = surfaceColor,
+                            elevatedColor = elevatedColor,
+                            onSurface = onSurface,
+                            secondary = secondary,
+                            onPlayOffline = { onPlayOffline(item) },
+                            onRetry = { onRetryDownload(item) },
+                            onDelete = { onDeleteDownload(item.id) }
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DownloadSectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.ExtraBold,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun DownloadItemCard(
+    item: OfflineDownloadEntity,
+    accent: androidx.compose.ui.graphics.Color,
+    onAccent: androidx.compose.ui.graphics.Color,
+    surfaceColor: androidx.compose.ui.graphics.Color,
+    elevatedColor: androidx.compose.ui.graphics.Color,
+    onSurface: androidx.compose.ui.graphics.Color,
+    secondary: androidx.compose.ui.graphics.Color,
+    onPlayOffline: () -> Unit,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val sizeMb = item.sizeBytes / (1024.0 * 1024.0)
+    val formatExt = remember(item.localFilePath, item.streamUrl) {
+        val src = item.localFilePath.ifBlank { item.streamUrl }.lowercase()
+        when {
+            src.contains(".mkv") -> "MKV"
+            src.contains(".ts") || src.contains(".m3u8") -> "HLS"
+            src.contains(".webm") -> "WEBM"
+            else -> "MP4"
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(surfaceColor)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.12f),
+                RoundedCornerShape(16.dp)
+            )
+            .clickable(enabled = item.status == "COMPLETED", onClick = onPlayOffline)
+            .padding(12.dp)
+            .testTag("download_row_${item.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        AsyncImage(
+            model = item.posterUrl,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(width = 56.dp, height = 80.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(elevatedColor)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (item.episodeTitle.isNotBlank()) {
+                Text(
+                    text = item.episodeTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            when (item.status) {
+                "DOWNLOADING" -> {
+                    LinearProgressIndicator(
+                        progress = { (item.progressPercent / 100f).coerceIn(0.02f, 1f) },
+                        color = accent,
+                        trackColor = elevatedColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(50))
+                    )
+                    Text(
+                        text = "${item.progressPercent}% · ${String.format("%.1f", sizeMb)} MB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent
+                    )
+                }
+                "COMPLETED" -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadDone,
+                            contentDescription = null,
+                            tint = EmeraldOnline,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "$formatExt · ${String.format("%.1f", sizeMb)} MB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldOnline,
+                            maxLines = 1
+                        )
+                    }
+                }
+                else -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Download interrupted · $formatExt",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        if (item.status == "COMPLETED") {
+            Surface(
+                onClick = onPlayOffline,
+                shape = CircleShape,
+                color = accent,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play offline",
+                        tint = onAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        } else if (item.status != "DOWNLOADING") {
+            Button(
+                onClick = onRetry,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .height(36.dp)
+                    .testTag("download_retry_${item.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Retry download",
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Retry", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        IconButton(onClick = onDelete) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "Delete download",
+                tint = secondary
+            )
         }
     }
 }

@@ -68,7 +68,8 @@ data class DetailUiState(
     val isResolvingStreams: Boolean = false,
     val resolvedStreams: List<StreamCandidate> = emptyList(),
     val streamDiagnostics: List<SourceStreamDiagnostic> = emptyList(),
-    val selectedEpisode: EpisodeItem? = null
+    val selectedEpisode: EpisodeItem? = null,
+    val preferredSourceFilter: String = "All Sources"
 )
 
 data class ExploreFilterState(
@@ -180,6 +181,7 @@ class CorinViewModel(
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
     private var searchJob: Job? = null
+    private var activeSearchExecutionJob: Job? = null
     private var homeRefreshJob: Job? = null
     private var marketRefreshJob: Job? = null
     private var lastCatalogSignature: String? = null
@@ -278,7 +280,10 @@ class CorinViewModel(
         _exploreFilter.value = ExploreFilterState(section = _exploreFilter.value.section)
     }
 
-    fun refreshHome(sources: List<MediaSourceDoc> = currentSources()) {
+    fun refreshHome(
+        sources: List<MediaSourceDoc> = currentSources(),
+        forceRefresh: Boolean = false
+    ) {
         homeRefreshJob?.cancel()
         homeRefreshJob = viewModelScope.launch {
             val hasCatalogs = catalogRepo.enabledCatalogAddons(sources).isNotEmpty()
@@ -288,13 +293,13 @@ class CorinViewModel(
             }
             _homeState.value = UiState.Loading
             try {
-                val bundle = catalogRepo.loadHomeCatalog(sources)
+                val bundle = catalogRepo.loadHomeCatalog(sources, forceRefresh = forceRefresh)
                 _homeState.value = UiState.Success(bundle)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("CorinVM", "Home load error: ${e.message}")
-                _homeState.value = UiState.Success(HomeCatalogBundle())
+                _homeState.value = UiState.Error(e.localizedMessage ?: "Failed to load catalog")
             }
         }
     }
@@ -303,7 +308,7 @@ class CorinViewModel(
         _searchQuery.value = query
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            delay(300L)
+            delay(260L)
             if (query.trim().length >= 2) {
                 preferencesManager.recordRecentSearch(query)
             }
@@ -325,12 +330,18 @@ class CorinViewModel(
         }
     }
 
+    fun retrySearch() {
+        catalogRepo.clearAllCaches()
+        performSearch(_searchQuery.value, _searchCategory.value, currentSources())
+    }
+
     private fun performSearch(
         query: String,
         category: MediaType?,
         sources: List<MediaSourceDoc> = currentSources()
     ) {
-        viewModelScope.launch {
+        activeSearchExecutionJob?.cancel()
+        activeSearchExecutionJob = viewModelScope.launch {
             val clean = query.trim()
             val hasCatalog = catalogRepo.enabledCatalogAddons(sources).isNotEmpty()
             val hasLiveMatch = clean.isNotBlank() && _liveChannels.value.isNotEmpty()
@@ -348,18 +359,22 @@ class CorinViewModel(
                         searchedSourceCount = 0,
                         matchedSourceCount = 0,
                         groups = emptyList(),
-                        browseOnlyRepoNames = browseOnly
+                        browseOnlyRepoNames = browseOnly,
+                        isSearchingMore = false
                     )
                 )
                 return@launch
             }
             _searchResults.value = UiState.Loading
             try {
-                val bundle = catalogRepo.groupedSearch(
+                val bundle = catalogRepo.groupedSearchProgressive(
                     query = query,
                     categoryFilter = category,
                     userSources = sources,
-                    liveChannels = _liveChannels.value
+                    liveChannels = _liveChannels.value,
+                    onPartialUpdate = { partial ->
+                        _searchResults.value = UiState.Success(partial)
+                    }
                 )
                 _searchResults.value = UiState.Success(bundle)
             } catch (e: CancellationException) {
@@ -406,7 +421,10 @@ class CorinViewModel(
         }
     }
 
-    fun openMediaDetail(media: CanonicalMedia) {
+    fun openMediaDetail(
+        media: CanonicalMedia,
+        preferredSourceFilter: String = "All Sources"
+    ) {
         val instantCandidates = if (!media.directStreamUrl.isNullOrBlank()) {
             listOf(
                 StreamCandidate(
@@ -426,7 +444,8 @@ class CorinViewModel(
             isLoadingDetail = true,
             isResolvingStreams = true,
             selectedEpisode = media.episodes.firstOrNull(),
-            resolvedStreams = instantCandidates
+            resolvedStreams = instantCandidates,
+            preferredSourceFilter = preferredSourceFilter
         )
         // Fire stream resolution immediately in parallel with metadata loading so Play is ready right away!
         viewModelScope.launch {
@@ -463,6 +482,7 @@ class CorinViewModel(
 
     fun retryStreamsInDetail() {
         val current = _detailState.value ?: return
+        catalogRepo.clearAllCaches()
         _detailState.value = current.copy(isResolvingStreams = true)
         viewModelScope.launch {
             resolveStreamsForDetail(current.media, current.selectedEpisode)
@@ -642,6 +662,59 @@ class CorinViewModel(
             }
         } else {
             openMediaDetail(media)
+        }
+    }
+
+    fun streamFromSearchProvider(media: CanonicalMedia, providerName: String) {
+        if (media.type == MediaType.LIVETV && !media.directStreamUrl.isNullOrBlank()) {
+            val cand = StreamCandidate(
+                id = "live_${media.id}",
+                title = media.title,
+                streamUrl = media.directStreamUrl,
+                sourceName = providerName,
+                quality = "LIVE HLS",
+                isLive = true
+            )
+            launchPlayer(media = media, episode = null, candidates = listOf(cand), preserveExactOrder = true)
+            return
+        }
+        postBanner("Resolving $providerName stream for \"${media.title}\"…")
+        viewModelScope.launch {
+            val fullMedia = runCatching { catalogRepo.loadFullDetail(media, currentSources()) }.getOrDefault(media)
+            val firstEp = fullMedia.episodes.firstOrNull()
+            val resolved = rankWithPreferences(catalogRepo.resolveStreams(fullMedia, firstEp, currentSources()))
+            val matchingProvider = resolved.filter { it.sourceName.equals(providerName, ignoreCase = true) }
+            val ordered = if (matchingProvider.isNotEmpty()) {
+                matchingProvider + resolved.filterNot { it.sourceName.equals(providerName, ignoreCase = true) }
+            } else {
+                resolved
+            }
+            if (ordered.isNotEmpty()) {
+                launchPlayer(media = fullMedia, episode = firstEp, candidates = ordered, preserveExactOrder = true)
+            } else {
+                openMediaDetail(fullMedia, preferredSourceFilter = providerName)
+                postBanner("No stream found from $providerName")
+            }
+        }
+    }
+
+    fun downloadFromSearchProvider(media: CanonicalMedia, providerName: String) {
+        postBanner("Checking downloadable links from $providerName…")
+        viewModelScope.launch {
+            val fullMedia = runCatching { catalogRepo.loadFullDetail(media, currentSources()) }.getOrDefault(media)
+            val firstEp = fullMedia.episodes.firstOrNull()
+            val resolved = rankWithPreferences(catalogRepo.resolveStreams(fullMedia, firstEp, currentSources()))
+            val matchingProvider = resolved.filter { it.sourceName.equals(providerName, ignoreCase = true) }
+            val chosen = (matchingProvider.firstOrNull { !SmartStreamRanker.isDashCandidate(it) }
+                ?: matchingProvider.firstOrNull()
+                ?: resolved.firstOrNull { !SmartStreamRanker.isDashCandidate(it) }
+                ?: resolved.firstOrNull())
+            if (chosen != null) {
+                enqueueOfflineDownload(fullMedia, firstEp, chosen)
+            } else {
+                openMediaDetail(fullMedia, preferredSourceFilter = providerName)
+                postBanner("No downloadable stream ready from $providerName")
+            }
         }
     }
 
@@ -1109,8 +1182,29 @@ class CorinViewModel(
     }
 
     fun toggleSource(sourceId: String, enabled: Boolean) {
+        catalogRepo.clearAllCaches()
         viewModelScope.launch {
             cloudRepo.toggleSourceEnabled(sourceId, enabled)
+        }
+    }
+
+    fun enableAllSources() {
+        val disabled = currentSources().filterNot { it.enabled }
+        if (disabled.isEmpty()) return
+        catalogRepo.clearAllCaches()
+        viewModelScope.launch {
+            disabled.forEach { cloudRepo.toggleSourceEnabled(it.id, true) }
+            postBanner("Enabled ${disabled.size} provider${if (disabled.size == 1) "" else "s"}")
+        }
+    }
+
+    fun disableAllSources() {
+        val enabled = currentSources().filter { it.enabled }
+        if (enabled.isEmpty()) return
+        catalogRepo.clearAllCaches()
+        viewModelScope.launch {
+            enabled.forEach { cloudRepo.toggleSourceEnabled(it.id, false) }
+            postBanner("Disabled all providers")
         }
     }
 
@@ -1119,6 +1213,7 @@ class CorinViewModel(
         if (_inspectedRepo.value?.first?.id == sourceId) {
             _inspectedRepo.value = null
         }
+        catalogRepo.clearAllCaches()
         viewModelScope.launch {
             cloudRepo.removeSource(sourceId)
             postBanner(if (!targetName.isNullOrBlank()) "Removed \"$targetName\"" else "Source removed")
@@ -1363,10 +1458,11 @@ class CorinViewModel(
     }
 
     fun refreshAllExtensions() {
+        catalogRepo.clearAllCaches()
         probeAllSourcesHealth()
         refreshExtensionMarket()
         refreshLiveChannels()
-        refreshHome()
+        refreshHome(forceRefresh = true)
     }
 
     fun createProfile(name: String, avatarKey: String, kidsMode: Boolean, pinCode: String?, autoDeleteHours: Long) {

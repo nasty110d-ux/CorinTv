@@ -72,6 +72,11 @@ class NuvioJsRunner(
         }
     }
 
+    fun clearCaches() {
+        scriptCache.clear()
+        streamCache.clear()
+    }
+
     companion object {
         private const val TAG = "NuvioJsRunner"
 

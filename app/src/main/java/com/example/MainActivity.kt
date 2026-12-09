@@ -654,6 +654,8 @@ private fun CorinMainShell(
                         onUninstallAllSubProviders = { viewModel.uninstallAllRepoSubProviders(it) },
                         onImportSmartLink = { url, name -> viewModel.importSmartLink(url, name) },
                         onToggleSource = { id, en -> viewModel.toggleSource(id, en) },
+                        onEnableAllSources = { viewModel.enableAllSources() },
+                        onDisableAllSources = { viewModel.disableAllSources() },
                         onDeleteSource = { viewModel.deleteSource(it) },
                         onInspectRepo = { viewModel.inspectRepoSource(it) },
                         onDismissInspectedRepo = { viewModel.dismissInspectedRepo() },
@@ -710,7 +712,7 @@ private fun CorinMainShell(
                                             showAiringCalendar = preferences.airingCalendarEnabled,
                                             showLiveTvStrip = preferences.liveTvSpaceEnabled,
                                             onSelectProvider = { viewModel.selectHomeProvider(it) },
-                                            onRefresh = { viewModel.refreshHome() },
+                                            onRefresh = { viewModel.refreshHome(forceRefresh = true) },
                                             onOpenMedia = { viewModel.openMediaDetail(it) },
                                             onPlayNow = { viewModel.playMediaOrOpenDetail(it) },
                                             onResumeProgress = { viewModel.launchFromProgress(it) },
@@ -777,6 +779,22 @@ private fun CorinMainShell(
                                                     viewModel.openMediaDetail(media)
                                                 }
                                             },
+                                            onOpenMediaFromProvider = { media, sourceName ->
+                                                if (media.type == com.example.core.model.MediaType.LIVETV &&
+                                                    !media.directStreamUrl.isNullOrBlank()
+                                                ) {
+                                                    viewModel.playMediaOrOpenDetail(media)
+                                                } else {
+                                                    viewModel.openMediaDetail(media, preferredSourceFilter = sourceName)
+                                                }
+                                            },
+                                            onStreamFromProvider = { media, sourceName ->
+                                                viewModel.streamFromSearchProvider(media, sourceName)
+                                            },
+                                            onDownloadFromProvider = { media, sourceName ->
+                                                viewModel.downloadFromSearchProvider(media, sourceName)
+                                            },
+                                            onRetrySearch = { viewModel.retrySearch() },
                                             onOpenExtensions = {
                                                 extensionsInitialTab = ExtensionCategoryTab.ALL
                                                 activeOverlay = FullScreenOverlay.EXTENSIONS

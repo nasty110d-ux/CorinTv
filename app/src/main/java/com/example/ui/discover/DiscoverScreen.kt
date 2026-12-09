@@ -23,17 +23,24 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -516,6 +523,10 @@ fun SearchScreen(
     onClearRecentSearches: () -> Unit,
     onCategoryChange: (MediaType?) -> Unit,
     onOpenMedia: (CanonicalMedia) -> Unit,
+    onOpenMediaFromProvider: (CanonicalMedia, String) -> Unit = { m, _ -> onOpenMedia(m) },
+    onStreamFromProvider: (CanonicalMedia, String) -> Unit = { m, _ -> onOpenMedia(m) },
+    onDownloadFromProvider: (CanonicalMedia, String) -> Unit = { m, _ -> onOpenMedia(m) },
+    onRetrySearch: () -> Unit = {},
     onOpenExtensions: () -> Unit = {}
 ) {
     val categories: List<Pair<String, MediaType?>> = listOf(
@@ -558,7 +569,7 @@ fun SearchScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Screenshot-faithful Source Filter Pill Bar: [ All sources ] [ Source A ] [ Source B ]  Searched N sources...
+        // Source Filter Pill Bar: [ All sources ] [ Source A ] [ Source B ]  Searched N sources...
         if (groups.isNotEmpty() || (bundle != null && bundle.searchedSourceCount > 0)) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -574,8 +585,9 @@ fun SearchScreen(
                     )
                 }
                 items(groups, key = { "pill_${it.sourceId}" }) { group ->
+                    val suffix = if (group.isCatalogOnly) " · Catalog" else ""
                     SourcePillChip(
-                        label = group.sourceName,
+                        label = "${group.sourceName}$suffix",
                         selected = activeSourceGroup?.sourceId == group.sourceId,
                         onClick = {
                             selectedSourceId = if (selectedSourceId == group.sourceId) null else group.sourceId
@@ -586,14 +598,30 @@ fun SearchScreen(
                 if (bundle != null && bundle.searchedSourceCount > 0) {
                     item(key = "src_status") {
                         val totalItems = groups.sumOf { it.items.size }
-                        Text(
-                            text = "Searched ${bundle.searchedSourceCount} ${if (bundle.searchedSourceCount == 1) "source" else "sources"}, $totalItems ${if (totalItems == 1) "result" else "results"}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.padding(start = 6.dp)
-                        )
+                        ) {
+                            if (bundle.isSearchingMore) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Text(
+                                text = if (bundle.isSearchingMore) {
+                                    "Searching more sources… ($totalItems)"
+                                } else {
+                                    "Searched ${bundle.searchedSourceCount} ${if (bundle.searchedSourceCount == 1) "source" else "sources"}, $totalItems ${if (totalItems == 1) "result" else "results"}"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -680,7 +708,16 @@ fun SearchScreen(
             }
             is UiState.Error -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(resultsState.message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Text(resultsState.message, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        Button(onClick = onRetrySearch, shape = RoundedCornerShape(50)) {
+                            Text("Retry", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
             is UiState.Success -> {
@@ -693,6 +730,8 @@ fun SearchScreen(
                                 buttonTag = "search_open_extensions_cta"
                             )
                         }
+                    } else if (bundle?.isSearchingMore == true) {
+                        PosterGridShimmer()
                     } else {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
@@ -713,11 +752,14 @@ fun SearchScreen(
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
-                                    text = "Try another title or switch category pills above.",
+                                    text = "Try another title, switch category pills, or retry your enabled providers.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
                                 )
+                                TextButton(onClick = onRetrySearch, modifier = Modifier.testTag("search_empty_retry_btn")) {
+                                    Text("Retry Search", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -731,41 +773,62 @@ fun SearchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "${activeSourceGroup.sourceName} (${activeSourceGroup.items.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${activeSourceGroup.sourceName} (${activeSourceGroup.items.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                if (activeSourceGroup.isCatalogOnly) {
+                                    Text(
+                                        text = "Metadata catalog · Streams resolved from enabled add-ons",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             TextButton(onClick = { selectedSourceId = null }) {
                                 Text("All sources", fontWeight = FontWeight.Bold)
                             }
                         }
-                        BoxWithConstraints(modifier = Modifier.weight(1f)) {
-                            val cols = when {
-                                maxWidth >= 900.dp -> 5
-                                maxWidth >= 600.dp -> 4
-                                else -> 3
-                            }
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(cols),
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 128.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                items(activeSourceGroup.items, key = { "${activeSourceGroup.sourceId}_${it.id}" }) { media ->
-                                    MediaPosterCard(
-                                        media = media,
-                                        onClick = { onOpenMedia(media) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        showSubtitle = false
-                                    )
+                        if (activeSourceGroup.items.isEmpty() && !activeSourceGroup.errorMessage.isNullOrBlank()) {
+                            SearchProviderErrorBanner(
+                                sourceName = activeSourceGroup.sourceName,
+                                errorMessage = activeSourceGroup.errorMessage,
+                                onRetry = onRetrySearch,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                        } else {
+                            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                                val cols = when {
+                                    maxWidth >= 900.dp -> 5
+                                    maxWidth >= 600.dp -> 4
+                                    else -> 3
+                                }
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(cols),
+                                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 128.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    items(activeSourceGroup.items, key = { "${activeSourceGroup.sourceId}_${it.id}" }) { media ->
+                                        SearchMediaResultTile(
+                                            media = media,
+                                            sourceName = activeSourceGroup.sourceName,
+                                            isPlayableSource = !activeSourceGroup.isCatalogOnly && activeSourceGroup.isStreamReady,
+                                            onOpenMedia = { onOpenMediaFromProvider(media, activeSourceGroup.sourceName) },
+                                            onStream = { onStreamFromProvider(media, activeSourceGroup.sourceName) },
+                                            onDownload = { onDownloadFromProvider(media, activeSourceGroup.sourceName) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 } else {
-                    // Grouped Horizontal Poster Rows per Source (exact match to reference screenshot!)
+                    // Grouped Horizontal Poster Rows per Source — Playable streaming providers first, Catalog metadata clearly separated
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 128.dp),
@@ -775,7 +838,10 @@ fun SearchScreen(
                             SearchSourceRowSection(
                                 group = group,
                                 onViewMore = { selectedSourceId = group.sourceId },
-                                onOpenMedia = onOpenMedia
+                                onOpenMedia = { media -> onOpenMediaFromProvider(media, group.sourceName) },
+                                onStream = { media -> onStreamFromProvider(media, group.sourceName) },
+                                onDownload = { media -> onDownloadFromProvider(media, group.sourceName) },
+                                onRetrySearch = onRetrySearch
                             )
                         }
                     }
@@ -818,7 +884,10 @@ private fun SourcePillChip(
 private fun SearchSourceRowSection(
     group: SearchSourceGroup,
     onViewMore: () -> Unit,
-    onOpenMedia: (CanonicalMedia) -> Unit
+    onOpenMedia: (CanonicalMedia) -> Unit,
+    onStream: (CanonicalMedia) -> Unit,
+    onDownload: (CanonicalMedia) -> Unit,
+    onRetrySearch: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -828,11 +897,7 @@ private fun SearchSourceRowSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = group.sourceName,
                     style = MaterialTheme.typography.titleLarge,
@@ -841,43 +906,193 @@ private fun SearchSourceRowSection(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .height(36.dp)
-                    .testTag("search_view_more_${group.sourceId}")
-            ) {
-                TextButton(
-                    onClick = onViewMore,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                ) {
+                if (group.isCatalogOnly) {
                     Text(
-                        text = "View more",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "Metadata catalog",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "View more from ${group.sourceName}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                }
+            }
+            if (group.items.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("search_view_more_${group.sourceId}")
+                ) {
+                    TextButton(
+                        onClick = onViewMore,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = "View more",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "View more from ${group.sourceName}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+        if (group.items.isEmpty() && !group.errorMessage.isNullOrBlank()) {
+            SearchProviderErrorBanner(
+                sourceName = group.sourceName,
+                errorMessage = group.errorMessage,
+                onRetry = onRetrySearch,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+        } else {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(group.items, key = { "${group.sourceId}_${it.id}" }) { media ->
+                    SearchMediaResultTile(
+                        media = media,
+                        sourceName = group.sourceName,
+                        isPlayableSource = !group.isCatalogOnly && group.isStreamReady,
+                        onOpenMedia = { onOpenMedia(media) },
+                        onStream = { onStream(media) },
+                        onDownload = { onDownload(media) },
+                        modifier = Modifier.width(128.dp)
                     )
                 }
             }
         }
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(group.items, key = { "${group.sourceId}_${it.id}" }) { media ->
-                MediaPosterCard(
-                    media = media,
-                    onClick = { onOpenMedia(media) },
-                    width = 128.dp,
-                    showSubtitle = false
-                )
+    }
+}
+
+@Composable
+private fun SearchMediaResultTile(
+    media: CanonicalMedia,
+    sourceName: String,
+    isPlayableSource: Boolean,
+    onOpenMedia: () -> Unit,
+    onStream: () -> Unit,
+    onDownload: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        MediaPosterCard(
+            media = media,
+            onClick = onOpenMedia,
+            width = 128.dp,
+            showSubtitle = false,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (isPlayableSource) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onStream,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp)
+                        .testTag("search_stream_${sourceName}_${media.id}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Stream ${media.title} from $sourceName",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "Stream",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (media.type != MediaType.LIVETV) {
+                    Surface(
+                        onClick = onDownload,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("search_download_${sourceName}_${media.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Download ${media.title} from $sourceName",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
+
+@Composable
+private fun SearchProviderErrorBanner(
+    sourceName: String,
+    errorMessage: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "$sourceName: $errorMessage",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = onRetry) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Retry", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+

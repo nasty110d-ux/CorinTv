@@ -491,8 +491,8 @@ class ExtensionMarketEngine {
 
                     val contentLangArr = obj?.optJSONArray("contentLanguage") ?: obj?.optJSONArray("languages")
                     val rawLang = when {
-                        contentLangArr != null && contentLangArr.length() > 1 -> "multi"
-                        contentLangArr != null && contentLangArr.length() == 1 -> contentLangArr.optString(0)
+                        contentLangArr != null && contentLangArr.length() > 2 -> "multi"
+                        contentLangArr != null && contentLangArr.length() >= 1 -> contentLangArr.optString(0)
                         else -> obj?.optString("language", obj?.optString("lang", if (resolvedRepo.contains("hindi", true)) "hi" else "en"))
                     }
                     val lang = normalizeLanguageCode(rawLang)

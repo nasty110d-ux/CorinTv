@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,7 +125,9 @@ fun DetailScreen(
     var showCollectionDialog by remember { mutableStateOf(false) }
     var showDownloadPickerDialog by remember { mutableStateOf(false) }
     var showAudioSequenceDialog by remember { mutableStateOf(false) }
-    var selectedSourceFilter by remember(media.id) { mutableStateOf("All Sources") }
+    var selectedSourceFilter by remember(media.id, state.preferredSourceFilter) {
+        mutableStateOf(state.preferredSourceFilter)
+    }
     var selectedResolutionFilter by remember(media.id) { mutableStateOf("All") }
     var selectedSeason by remember(media.id) {
         mutableStateOf(media.episodes.firstOrNull()?.seasonNumber ?: 1)
@@ -152,6 +155,15 @@ fun DetailScreen(
     }
     val availableResolutionBadges = remember(state.resolvedStreams) {
         listOf("All") + state.resolvedStreams.map { SmartStreamRanker.normalizeQualityBadge(it) }.distinct()
+    }
+
+    LaunchedEffect(state.isResolvingStreams, availableSourceNames) {
+        if (!state.isResolvingStreams &&
+            selectedSourceFilter != "All Sources" &&
+            availableSourceNames.none { it.equals(selectedSourceFilter, ignoreCase = true) }
+        ) {
+            selectedSourceFilter = "All Sources"
+        }
     }
 
     val filteredStreams = remember(state.resolvedStreams, selectedSourceFilter, selectedResolutionFilter) {

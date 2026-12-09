@@ -1,4 +1,4 @@
-name: CorinTv Android CI & Release APK Build
+name: CorinTv Android CI & Universal Release APK
 
 on:
   push:
@@ -14,21 +14,28 @@ on:
   workflow_dispatch:
     inputs:
       create_release:
-        description: 'Publish a GitHub Release with signed APKs'
+        description: 'Publish a GitHub Release with Universal APK'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
   contents: read
 
+concurrency:
+  group: corintv-android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-android:
-    name: Test & Build CorinTv APKs
+    name: Test & Build Universal CorinTv APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      signing_mode: ${{ steps.signing.outputs.signing_mode }}
+      firebase_enabled: ${{ steps.env_setup.outputs.firebase_enabled }}
 
     steps:
       - name: Checkout Repository
@@ -45,8 +52,8 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           export ANDROID_HOME="$SDK_DIR"
           export ANDROID_SDK_ROOT="$SDK_DIR"
-          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> $GITHUB_ENV
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
           mkdir -p "$SDK_DIR/licenses"
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$SDK_DIR/licenses/android-sdk-license"
@@ -56,7 +63,16 @@ jobs:
       - name: Configure Gradle Cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Environment & Firebase Config Verification
+      - name: Cache Robolectric Maven Artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-m2-
+
+      - name: Prepare Environment & Firebase Config
+        id: env_setup
         env:
           GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_B64_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
@@ -75,8 +91,8 @@ jobs:
 
           RAW_GS_SECRET="${GOOGLE_SERVICES_JSON_SECRET:-$GOOGLE_SERVICES_JSON_B64_SECRET}"
           if [ ! -f app/google-services.json ] && [ -n "$RAW_GS_SECRET" ]; then
-            TRIMMED="$(printf '%s' "$RAW_GS_SECRET" | tr -d '[:space:]' | cut -c1-1)"
-            if [ "$TRIMMED" = "{" ]; then
+            FIRST_CHAR="$(printf '%s' "$RAW_GS_SECRET" | tr -d '[:space:]' | cut -c1-1)"
+            if [ "$FIRST_CHAR" = "{" ]; then
               printf '%s' "$RAW_GS_SECRET" > app/google-services.json
             else
               printf '%s' "$RAW_GS_SECRET" | tr -d '[:space:]' | base64 -d > app/google-services.json
@@ -90,18 +106,21 @@ jobs:
 
           if [ -f app/google-services.json ]; then
             echo "Verified app/google-services.json (Firebase Auth & Firestore enabled)."
+            echo "firebase_enabled=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Building without app/google-services.json (app runs smoothly in local Guest Mode). To enable Google Sign-In & Cloud Sync in GitHub builds, add the GOOGLE_SERVICES_JSON repository secret."
+            echo "::notice::Building without app/google-services.json (app runs in local Guest Mode). Add the GOOGLE_SERVICES_JSON repository secret to enable Google Sign-In & Cloud Sync."
+            echo "firebase_enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Restore Debug Keystore & Verify Optional Release Signing Secrets
+      - name: Configure Consistent Universal Release & Debug Signing
+        id: signing
         env:
           CUSTOM_RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           CUSTOM_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           CUSTOM_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
           elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -116,15 +135,25 @@ jobs:
 
           rm -f my-upload-key.jks
           if [ -n "$CUSTOM_RELEASE_KEYSTORE_B64" ] && [ -n "$CUSTOM_STORE_PASSWORD" ] && [ -n "$CUSTOM_KEY_PASSWORD" ]; then
-            echo "Configuring private release upload keystore from GitHub Secrets..."
-            echo "$CUSTOM_RELEASE_KEYSTORE_B64" | base64 -d > my-upload-key.jks
-            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> $GITHUB_ENV
-            echo "STORE_PASSWORD=${CUSTOM_STORE_PASSWORD}" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=${CUSTOM_KEY_PASSWORD}" >> $GITHUB_ENV
-            echo "HAS_RELEASE_SIGNING=true" >> $GITHUB_ENV
+            echo "Using custom upload keystore from GitHub Secrets..."
+            printf '%s' "$CUSTOM_RELEASE_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${CUSTOM_STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${CUSTOM_KEY_PASSWORD}" >> "$GITHUB_ENV"
+            echo "signing_mode=custom-release-keystore" >> "$GITHUB_OUTPUT"
           else
-            echo "HAS_RELEASE_SIGNING=false" >> $GITHUB_ENV
-            echo "::notice::Release keystore secrets (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not configured. Skipping release APK signing (never signing release builds with debug keys)."
+            echo "Preparing consistent universal release signing keystore from project keystore (matches Firebase SHA-1)..."
+            cp debug.keystore my-upload-key.jks
+            keytool -changealias \
+              -keystore my-upload-key.jks \
+              -storepass android \
+              -alias androiddebugkey \
+              -destalias upload \
+              -keypass android
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "signing_mode=project-keystore" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Run Unit & Robolectric Tests
@@ -135,16 +164,7 @@ jobs:
             gradle :app:testDebugUnitTest --no-daemon -Pandroid.builder.sdkDownload=true
           fi
 
-      - name: Build Debug APK
-        run: |
-          if [ -f ./gradlew ]; then
-            ./gradlew :app:assembleDebug --no-daemon -Pandroid.builder.sdkDownload=true
-          else
-            gradle :app:assembleDebug --no-daemon -Pandroid.builder.sdkDownload=true
-          fi
-
-      - name: Build Signed Release APK (Requires Private Upload Keystore Secrets)
-        if: env.HAS_RELEASE_SIGNING == 'true'
+      - name: Build Universal Release APK
         run: |
           if [ -f ./gradlew ]; then
             ./gradlew :app:assembleRelease --no-daemon -Pandroid.builder.sdkDownload=true
@@ -152,47 +172,87 @@ jobs:
             gradle :app:assembleRelease --no-daemon -Pandroid.builder.sdkDownload=true
           fi
 
-      - name: Package APK Artifacts
+      - name: Build Universal Debug APK
+        run: |
+          if [ -f ./gradlew ]; then
+            ./gradlew :app:assembleDebug --no-daemon -Pandroid.builder.sdkDownload=true
+          else
+            gradle :app:assembleDebug --no-daemon -Pandroid.builder.sdkDownload=true
+          fi
+
+      - name: Package & Verify Universal APK Signature
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/CorinTv-debug-signed.apk
-          if [ "$HAS_RELEASE_SIGNING" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk dist/CorinTv-release-signed.apk
+
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$RELEASE_APK" ]; then
+            echo "::error::Expected universal release APK not found at $RELEASE_APK"
+            exit 1
           fi
+
+          cp "$RELEASE_APK" dist/CorinTv-universal-release.apk
+          if [ -f "$DEBUG_APK" ]; then
+            cp "$DEBUG_APK" dist/CorinTv-universal-debug.apk
+          fi
+
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            echo "Verifying APK signature with $APKSIGNER..."
+            "$APKSIGNER" verify --print-certs dist/CorinTv-universal-release.apk
+          else
+            echo "::notice::apksigner not found under ANDROID_HOME/build-tools; skipping CLI signature printout."
+          fi
+
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh dist/
+          cat dist/SHA256SUMS.txt
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CorinTv-APKs
-          path: dist/*.apk
+          name: CorinTv-Universal-APKs
+          path: |
+            dist/CorinTv-universal-release.apk
+            dist/CorinTv-universal-debug.apk
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
 
   publish-release:
-    name: Publish GitHub Release
+    name: Publish Universal APK to GitHub Releases
     needs: build-android
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.create_release != false)
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download Built APKs
+      - name: Download Verified Universal APKs
         uses: actions/download-artifact@v4
         with:
-          name: CorinTv-APKs
+          name: CorinTv-Universal-APKs
           path: dist
 
-      - name: Publish GitHub Release (Tag or Explicit Manual Dispatch Only)
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: "CorinTv ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}"
+          name: "CorinTv ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }} (Universal APK)"
           make_latest: true
           body: |
-            ### CorinTv Android Build
-            - **`CorinTv-debug-signed.apk`**: Verified debug build.
-            - **`CorinTv-release-signed.apk`**: Included when private release signing secrets are configured.
-          files: dist/*.apk
+            ### CorinTv Universal Android Release
+
+            - **`CorinTv-universal-release.apk`** — **Recommended**: Stable, optimized, signed Universal APK compatible with all Android phones, tablets, and Android TV devices (Android 7.0+ / ARM64, ARMv7, x86, x86_64).
+            - **`CorinTv-universal-debug.apk`** — Debug build for diagnostics and logcat troubleshooting.
+            - **`SHA256SUMS.txt`** — SHA-256 verification checksums.
+
+            **Build Info**
+            - **Firebase Auth & Cloud Sync:** ${{ needs.build-android.outputs.firebase_enabled == 'true' && 'Enabled (`app/google-services.json` verified)' || 'Offline / Local Guest Mode' }}
+            - **Signing:** ${{ needs.build-android.outputs.signing_mode == 'custom-release-keystore' && 'Custom Release Upload Keystore' || 'Project Keystore (matches Firebase OAuth SHA-1 for Google Sign-In)' }}
+          files: |
+            dist/CorinTv-universal-release.apk
+            dist/CorinTv-universal-debug.apk
+            dist/SHA256SUMS.txt
           draft: false
           prerelease: false

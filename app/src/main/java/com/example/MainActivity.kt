@@ -132,6 +132,7 @@ import com.example.core.sources.WiderProvidersEngine
 import com.example.ui.CorinViewModel
 import com.example.ui.UiState
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.isFirebaseInitialized
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.signOutFromCorinTv
 import com.example.ui.detail.DetailScreen
@@ -260,14 +261,21 @@ private fun CorinAppRoot(
     val preferencesManager = remember(context) { PreferencesManager(context.applicationContext) }
     val rootPrefs by preferencesManager.preferencesFlow.collectAsStateWithLifecycle(initialValue = CorinPreferences())
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val isFirebaseReady = remember(context) { isFirebaseInitialized(context) }
+    var currentUser by remember {
+        mutableStateOf(if (isFirebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null)
+    }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(isFirebaseReady) {
+        if (!isFirebaseReady) {
+            onDispose {}
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+            }
+            Firebase.auth.addAuthStateListener(listener)
+            onDispose { Firebase.auth.removeAuthStateListener(listener) }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     var showFlashSplash by remember { mutableStateOf(!CorinColdSplashTracker.hasShown) }
@@ -282,7 +290,7 @@ private fun CorinAppRoot(
     val user = currentUser
     Box(modifier = Modifier.fillMaxSize()) {
         when {
-            user != null -> {
+            user != null && isFirebaseReady -> {
                 key("cloud_${user.uid}") {
                     CorinMainShell(
                         isGuestMode = false,
@@ -299,7 +307,7 @@ private fun CorinAppRoot(
                 }
             }
 
-            rootPrefs.guestModeActive -> {
+            rootPrefs.guestModeActive || !isFirebaseReady -> {
                 key("guest_local_vault") {
                     CorinMainShell(
                         isGuestMode = true,
@@ -324,7 +332,7 @@ private fun CorinAppRoot(
                     AuthScreen(
                         onAuthSuccess = {
                             scope.launch { preferencesManager.setGuestMode(false) }
-                            currentUser = Firebase.auth.currentUser
+                            currentUser = if (isFirebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
                         },
                         onContinueAsGuest = {
                             scope.launch { preferencesManager.setGuestMode(true) }

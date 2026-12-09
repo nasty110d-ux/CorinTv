@@ -59,6 +59,7 @@ jobs:
       - name: Prepare Environment & Firebase Config Verification
         env:
           GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_B64_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
@@ -72,19 +73,25 @@ jobs:
             fi
           fi
 
-          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON_SECRET" ]; then
-            TRIMMED="$(printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" | tr -d '[:space:]' | cut -c1-1)"
+          RAW_GS_SECRET="${GOOGLE_SERVICES_JSON_SECRET:-$GOOGLE_SERVICES_JSON_B64_SECRET}"
+          if [ ! -f app/google-services.json ] && [ -n "$RAW_GS_SECRET" ]; then
+            TRIMMED="$(printf '%s' "$RAW_GS_SECRET" | tr -d '[:space:]' | cut -c1-1)"
             if [ "$TRIMMED" = "{" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" > app/google-services.json
+              printf '%s' "$RAW_GS_SECRET" > app/google-services.json
             else
-              printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" | base64 -d > app/google-services.json
+              printf '%s' "$RAW_GS_SECRET" | tr -d '[:space:]' | base64 -d > app/google-services.json
+            fi
+            if ! python3 -m json.tool app/google-services.json >/dev/null 2>&1; then
+              echo "::error::GOOGLE_SERVICES_JSON secret did not decode to valid JSON. Paste the raw contents of app/google-services.json (or valid base64) into the GitHub Secret."
+              rm -f app/google-services.json
+              exit 1
             fi
           fi
 
           if [ -f app/google-services.json ]; then
-            echo "Verified app/google-services.json."
+            echo "Verified app/google-services.json (Firebase Auth & Firestore enabled)."
           else
-            echo "::warning::app/google-services.json not found. Building in offline/guest-ready mode; configure GOOGLE_SERVICES_JSON secret for Firebase Auth/Firestore."
+            echo "::notice::Building without app/google-services.json (app runs smoothly in local Guest Mode). To enable Google Sign-In & Cloud Sync in GitHub builds, add the GOOGLE_SERVICES_JSON repository secret."
           fi
 
       - name: Restore Debug Keystore & Verify Optional Release Signing Secrets

@@ -29,8 +29,11 @@ data class CorinPreferences(
     val preferredAudioLanguage: String = "hi",
     val resolutionOrder: String = "HIGH_TO_LOW",
     val defaultSourcesSeeded: Boolean = false,
+    val allowLegacyHttpSources: Boolean = false,
     val recentSearches: List<String> = emptyList(),
-    val customCollections: Map<String, Set<String>> = emptyMap()
+    val customCollections: Map<String, Set<String>> = emptyMap(),
+    val localProfilePinHashes: Map<String, String> = emptyMap(),
+    val localSourceUrlOverrides: Map<String, String> = emptyMap()
 )
 
 class PreferencesManager(private val context: Context) {
@@ -51,8 +54,11 @@ class PreferencesManager(private val context: Context) {
         val PREFERRED_AUDIO_LANGUAGE = stringPreferencesKey("preferred_audio_language")
         val RESOLUTION_ORDER = stringPreferencesKey("resolution_order")
         val DEFAULT_SOURCES_SEEDED = booleanPreferencesKey("default_sources_seeded")
+        val ALLOW_LEGACY_HTTP = booleanPreferencesKey("allow_legacy_http_sources")
         val RECENT_SEARCHES_JSON = stringPreferencesKey("recent_searches_json")
         val CUSTOM_COLLECTIONS_JSON = stringPreferencesKey("custom_collections_json")
+        val LOCAL_PROFILE_PINS_JSON = stringPreferencesKey("local_profile_pins_v1")
+        val LOCAL_SOURCE_OVERRIDES_JSON = stringPreferencesKey("local_source_overrides_v1")
     }
 
     val preferencesFlow: Flow<CorinPreferences> = context.corinDataStore.data.map { prefs ->
@@ -72,8 +78,11 @@ class PreferencesManager(private val context: Context) {
             preferredAudioLanguage = prefs[Keys.PREFERRED_AUDIO_LANGUAGE] ?: "hi",
             resolutionOrder = prefs[Keys.RESOLUTION_ORDER] ?: "HIGH_TO_LOW",
             defaultSourcesSeeded = prefs[Keys.DEFAULT_SOURCES_SEEDED] ?: false,
+            allowLegacyHttpSources = prefs[Keys.ALLOW_LEGACY_HTTP] ?: false,
             recentSearches = decodeStringList(prefs[Keys.RECENT_SEARCHES_JSON]),
-            customCollections = decodeCollections(prefs[Keys.CUSTOM_COLLECTIONS_JSON])
+            customCollections = decodeCollections(prefs[Keys.CUSTOM_COLLECTIONS_JSON]),
+            localProfilePinHashes = decodeStringMap(prefs[Keys.LOCAL_PROFILE_PINS_JSON]),
+            localSourceUrlOverrides = decodeStringMap(prefs[Keys.LOCAL_SOURCE_OVERRIDES_JSON])
         )
     }
 
@@ -111,6 +120,28 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setAutoUpdateExtensions(enabled: Boolean) {
         context.corinDataStore.edit { it[Keys.AUTO_UPDATE_EXTENSIONS] = enabled }
+    }
+
+    suspend fun setAllowLegacyHttpSources(enabled: Boolean) {
+        context.corinDataStore.edit { it[Keys.ALLOW_LEGACY_HTTP] = enabled }
+    }
+
+    suspend fun setProfilePinHash(profileId: String, pinHash: String?) {
+        if (profileId.isBlank()) return
+        context.corinDataStore.edit { prefs ->
+            val map = decodeStringMap(prefs[Keys.LOCAL_PROFILE_PINS_JSON]).toMutableMap()
+            if (pinHash.isNullOrBlank()) map.remove(profileId) else map[profileId] = pinHash
+            prefs[Keys.LOCAL_PROFILE_PINS_JSON] = encodeStringMap(map)
+        }
+    }
+
+    suspend fun setLocalSourceUrlOverride(sourceKey: String, fullUrl: String?) {
+        if (sourceKey.isBlank()) return
+        context.corinDataStore.edit { prefs ->
+            val map = decodeStringMap(prefs[Keys.LOCAL_SOURCE_OVERRIDES_JSON]).toMutableMap()
+            if (fullUrl.isNullOrBlank()) map.remove(sourceKey) else map[sourceKey] = fullUrl
+            prefs[Keys.LOCAL_SOURCE_OVERRIDES_JSON] = encodeStringMap(map)
+        }
     }
 
     suspend fun setSubtitleScale(scale: Float) {
@@ -190,6 +221,27 @@ class PreferencesManager(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun decodeStringMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = linkedMapOf<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k)
+                if (k.isNotBlank() && v.isNotBlank()) result[k] = v
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeStringMap(map: Map<String, String>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        return obj.toString()
     }
 
     private fun decodeCollections(raw: String?): Map<String, Set<String>> {

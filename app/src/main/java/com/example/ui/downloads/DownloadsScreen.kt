@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -67,6 +68,7 @@ fun DownloadsScreen(
     resolutionOrder: String,
     onPlayOffline: (OfflineDownloadEntity) -> Unit,
     onRetryDownload: (OfflineDownloadEntity) -> Unit,
+    onCancelDownload: (String) -> Unit = {},
     onDeleteDownload: (String) -> Unit,
     onChangeAutoDeleteHours: (Long) -> Unit,
     onRunExpirySweep: () -> Unit,
@@ -85,10 +87,12 @@ fun DownloadsScreen(
 
     var showTimerStrip by remember { mutableStateOf(false) }
 
-    val downloadingItems = remember(downloads) { downloads.filter { it.status == "DOWNLOADING" } }
+    val downloadingItems = remember(downloads) {
+        downloads.filter { it.status == "DOWNLOADING" || it.status == "QUEUED" }
+    }
     val completedItems = remember(downloads) { downloads.filter { it.status == "COMPLETED" } }
     val failedItems = remember(downloads) {
-        downloads.filter { it.status != "DOWNLOADING" && it.status != "COMPLETED" }
+        downloads.filter { it.status != "DOWNLOADING" && it.status != "QUEUED" && it.status != "COMPLETED" }
     }
 
     val totalMb = downloads.sumOf { it.sizeBytes } / (1024.0 * 1024.0)
@@ -281,6 +285,7 @@ fun DownloadsScreen(
                             secondary = secondary,
                             onPlayOffline = { onPlayOffline(item) },
                             onRetry = { onRetryDownload(item) },
+                            onCancel = { onCancelDownload(item.id) },
                             onDelete = { onDeleteDownload(item.id) }
                         )
                     }
@@ -301,6 +306,7 @@ fun DownloadsScreen(
                             secondary = secondary,
                             onPlayOffline = { onPlayOffline(item) },
                             onRetry = { onRetryDownload(item) },
+                            onCancel = { onCancelDownload(item.id) },
                             onDelete = { onDeleteDownload(item.id) }
                         )
                     }
@@ -321,6 +327,7 @@ fun DownloadsScreen(
                             secondary = secondary,
                             onPlayOffline = { onPlayOffline(item) },
                             onRetry = { onRetryDownload(item) },
+                            onCancel = { onCancelDownload(item.id) },
                             onDelete = { onDeleteDownload(item.id) }
                         )
                     }
@@ -352,6 +359,7 @@ private fun DownloadItemCard(
     secondary: androidx.compose.ui.graphics.Color,
     onPlayOffline: () -> Unit,
     onRetry: () -> Unit,
+    onCancel: () -> Unit,
     onDelete: () -> Unit
 ) {
     val sizeMb = item.sizeBytes / (1024.0 * 1024.0)
@@ -412,6 +420,21 @@ private fun DownloadItemCard(
                 )
             }
             when (item.status) {
+                "QUEUED" -> {
+                    LinearProgressIndicator(
+                        color = accent,
+                        trackColor = elevatedColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(50))
+                    )
+                    Text(
+                        text = "Queued for background download…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondary
+                    )
+                }
                 "DOWNLOADING" -> {
                     LinearProgressIndicator(
                         progress = { (item.progressPercent / 100f).coerceIn(0.02f, 1f) },
@@ -422,8 +445,11 @@ private fun DownloadItemCard(
                             .height(5.dp)
                             .clip(RoundedCornerShape(50))
                     )
+                    val totalMbText = if (item.totalBytes > 0L) {
+                        " / ${String.format("%.1f", item.totalBytes / (1024.0 * 1024.0))} MB"
+                    } else ""
                     Text(
-                        text = "${item.progressPercent}% · ${String.format("%.1f", sizeMb)} MB",
+                        text = "${item.progressPercent}% · ${String.format("%.1f", sizeMb)} MB$totalMbText",
                         style = MaterialTheme.typography.labelSmall,
                         color = accent
                     )
@@ -459,10 +485,10 @@ private fun DownloadItemCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "Download interrupted · $formatExt",
+                            text = item.errorMessage.ifBlank { "Download interrupted · $formatExt" },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -486,7 +512,18 @@ private fun DownloadItemCard(
                     )
                 }
             }
-        } else if (item.status != "DOWNLOADING") {
+        } else if (item.status == "DOWNLOADING" || item.status == "QUEUED") {
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("download_cancel_${item.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Cancel download",
+                    tint = secondary
+                )
+            }
+        } else {
             Button(
                 onClick = onRetry,
                 shape = RoundedCornerShape(50),

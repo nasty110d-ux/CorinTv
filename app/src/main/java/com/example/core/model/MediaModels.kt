@@ -73,7 +73,8 @@ data class CanonicalMedia(
     val cast: List<CastMember> = emptyList(),
     val directStreamUrl: String? = null,
     val directSubtitleUrl: String? = null,
-    val studioOrCountry: String = ""
+    val studioOrCountry: String = "",
+    val availableSources: List<String> = emptyList()
 )
 
 data class EpisodeItem(
@@ -87,18 +88,27 @@ data class EpisodeItem(
     val streamUrl: String? = null
 )
 
+enum class StreamHealthStatus(val label: String) {
+    VERIFIED_PLAYABLE("Verified"),
+    REACHABLE("Reachable"),
+    UNVERIFIED("Unchecked"),
+    FAILED("Unavailable")
+}
+
 data class StreamCandidate(
     val id: String,
     val title: String,
     val streamUrl: String,
     val sourceName: String,
-    val quality: String = "HD",
-    val language: String = "Original",
+    val quality: String = "Unknown",
+    val language: String = "Unknown",
     val subtitleUrl: String? = null,
     val headers: Map<String, String> = emptyMap(),
     val latencyMs: Long = 0L,
-    val isHealthy: Boolean = true,
-    val isLive: Boolean = false
+    val isHealthy: Boolean = false,
+    val isLive: Boolean = false,
+    val healthStatus: StreamHealthStatus = StreamHealthStatus.UNVERIFIED,
+    val verifiedHeight: Int = 0
 )
 
 data class SourceStreamDiagnostic(
@@ -106,7 +116,8 @@ data class SourceStreamDiagnostic(
     val engineLabel: String,
     val streamCount: Int,
     val statusNote: String,
-    val isBrowseOnly: Boolean = false
+    val isBrowseOnly: Boolean = false,
+    val isAutoPaused: Boolean = false
 )
 
 data class StreamResolutionResult(

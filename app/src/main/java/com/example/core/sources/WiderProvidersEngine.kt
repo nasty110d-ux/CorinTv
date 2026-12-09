@@ -2,6 +2,7 @@ package com.example.core.sources
 
 import android.util.Log
 import com.example.core.model.IptvChannel
+import com.example.core.security.SafeUrlValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -35,13 +36,15 @@ data class AddonListEntry(
  * - Multi-Addon JSON directory list parser
  * - Read-Only Repo Metadata Inspector (displays name, icon, count for .cs3 repo JSONs without executing binaries)
  */
-class WiderProvidersEngine {
+class WiderProvidersEngine(
+    private val allowLegacyHttpProvider: () -> Boolean = { false }
+) {
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(18, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     companion object {
@@ -360,16 +363,26 @@ class WiderProvidersEngine {
     }
 
     private fun getText(url: String): String? {
+        val allowHttp = allowLegacyHttpProvider()
+        val validation = SafeUrlValidator.validateRemoteUrl(url, allowCleartextHttp = allowHttp)
+        if (!validation.allowed) {
+            Log.w("WiderProvidersEngine", "Blocked URL ${SafeUrlValidator.redactUrlForLogging(url)}: ${validation.reason}")
+            return null
+        }
         return try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "CorinTv/1.0 (Android)")
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
+            SafeUrlValidator.executeWithValidatedRedirects(
+                client = httpClient,
+                initialRequest = req,
+                allowCleartextHttp = allowHttp
+            ).use { resp ->
+                if (!resp.isSuccessful) null else SafeUrlValidator.readBoundedText(resp.body, maxBytes = 4L * 1024L * 1024L)
             }
         } catch (e: Exception) {
-            Log.w("WiderProvidersEngine", "HTTP fetch failed for $url: ${e.message}")
+            Log.w("WiderProvidersEngine", "HTTP fetch failed for ${SafeUrlValidator.redactUrlForLogging(url)}: ${e.message}")
             null
         }
     }

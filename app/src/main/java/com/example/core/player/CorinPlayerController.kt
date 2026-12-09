@@ -60,6 +60,7 @@ data class PlayerUiSnapshot(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = true,
     val hasRenderedFirstFrame: Boolean = false,
+    val isPlaybackVerified: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val bufferedPercent: Int = 0,
@@ -67,7 +68,8 @@ data class PlayerUiSnapshot(
     val aspectMode: AspectMode = AspectMode.FIT,
     val rotationDegrees: Int = 0,
     val activeCandidateIndex: Int = 0,
-    val activeResolutionLabel: String = "Auto",
+    val activeResolutionLabel: String = "Unknown",
+    val activeAudioLabel: String = "Unknown",
     val isAutoVideoQuality: Boolean = true,
     val failoverNotice: String? = null,
     val errorMessage: String? = null,
@@ -86,7 +88,8 @@ class CorinPlayerController(
     private val skipIntervals: List<SkipInterval> = emptyList(),
     private val externalSubtitles: List<ExternalSubtitleTrack> = emptyList(),
     initialResolutionOrder: String = "HIGH_TO_LOW",
-    initialPreferredAudioLanguage: String = "original"
+    initialPreferredAudioLanguage: String = "original",
+    private val onPlaybackVerified: ((StreamCandidate, Int) -> Unit)? = null
 ) {
     private val appContext = context.applicationContext
     private var candidates: List<StreamCandidate> = initialCandidates
@@ -123,7 +126,7 @@ class CorinPlayerController(
         PlayerUiSnapshot(
             activeResolutionLabel = initialCandidates.firstOrNull()
                 ?.let { SmartStreamRanker.normalizeQualityBadge(it) }
-                ?: "HD"
+                ?: "Unknown"
         )
     )
     val state: StateFlow<PlayerUiSnapshot> = _state.asStateFlow()
@@ -164,7 +167,13 @@ class CorinPlayerController(
             }
 
             override fun onRenderedFirstFrame() {
-                _state.value = _state.value.copy(hasRenderedFirstFrame = true)
+                _state.value = _state.value.copy(
+                    hasRenderedFirstFrame = true,
+                    isPlaybackVerified = true
+                )
+                candidates.getOrNull(currentCandidateIndex)?.let { active ->
+                    onPlaybackVerified?.invoke(active, exoPlayer.videoSize.height.coerceAtLeast(0))
+                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -175,10 +184,16 @@ class CorinPlayerController(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                // Only mark audio-only playback verified on STATE_READY; video streams wait for onRenderedFirstFrame().
+                val tracks = exoPlayer.currentTracks
+                val hasVideoTrack = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+                val hasAudioTrack = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
+                val audioOnlyReady = playbackState == Player.STATE_READY && hasAudioTrack && !hasVideoTrack
                 _state.value = _state.value.copy(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
                     playbackEnded = playbackState == Player.STATE_ENDED,
-                    hasRenderedFirstFrame = _state.value.hasRenderedFirstFrame || playbackState == Player.STATE_READY,
+                    hasRenderedFirstFrame = _state.value.hasRenderedFirstFrame || audioOnlyReady,
+                    isPlaybackVerified = _state.value.isPlaybackVerified || audioOnlyReady,
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 )
             }
@@ -282,9 +297,10 @@ class CorinPlayerController(
 
         val builder = MediaItem.Builder().setUri(Uri.parse(candidate.streamUrl))
         if (!candidate.streamUrl.startsWith("file://") && !candidate.streamUrl.startsWith("content://")) {
+            val lowerUrl = candidate.streamUrl.lowercase()
             when {
-                SmartStreamRanker.isDashCandidate(candidate) -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
-                SmartStreamRanker.isHlsCandidate(candidate) -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                lowerUrl.contains(".mpd") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
+                lowerUrl.contains(".m3u8") -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
             }
         }
         val subConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
@@ -337,7 +353,10 @@ class CorinPlayerController(
         _state.value = _state.value.copy(
             activeCandidateIndex = index,
             activeResolutionLabel = SmartStreamRanker.normalizeQualityBadge(candidate),
+            activeAudioLabel = "Unknown",
             isAutoVideoQuality = true,
+            hasRenderedFirstFrame = false,
+            isPlaybackVerified = false,
             videoTracks = emptyList(),
             errorMessage = null,
             isBuffering = true,
@@ -486,9 +505,9 @@ class CorinPlayerController(
             } ?: ((currentCandidateIndex + 1) % candidates.size)
             val nextCand = candidates[nextDiffLangIdx]
             loadCandidate(nextDiffLangIdx, exoPlayer.currentPosition.coerceAtLeast(0L))
-            return "Switched Audio: ${nextCand.language.ifBlank { "Original" }} (${nextCand.sourceName})"
+            return "Switched Audio: ${nextCand.language.ifBlank { "Unknown" }} (${nextCand.sourceName})"
         }
-        return "Audio: ${candidates.firstOrNull()?.language ?: "Original"}"
+        return "Audio: ${_state.value.activeAudioLabel.ifBlank { "Unknown" }}"
     }
 
     fun clearFailoverNotice() {
@@ -503,7 +522,7 @@ class CorinPlayerController(
         height >= 680 -> "720p"
         height >= 440 -> "480p"
         height > 0 -> "${height}p"
-        else -> "Auto"
+        else -> "Unknown"
     }
 
     private fun trackMatchesOption(track: TrackOption, option: PreferredAudioOption): Boolean {
@@ -563,7 +582,9 @@ class CorinPlayerController(
                         }
                     }
                     C.TRACK_TYPE_AUDIO -> {
-                        val lang = format.language?.uppercase()?.ifBlank { "ORIG" } ?: "ORIG"
+                        val rawLang = format.language?.trim().orEmpty()
+                        val isUnd = rawLang.isBlank() || rawLang.equals("und", ignoreCase = true)
+                        val lang = if (isUnd) "Unknown" else rawLang.uppercase()
                         val channelTag = when (format.channelCount) {
                             1 -> "Mono"
                             2 -> "Stereo"
@@ -587,7 +608,9 @@ class CorinPlayerController(
                         )
                     }
                     C.TRACK_TYPE_TEXT -> {
-                        val lang = format.language?.uppercase()?.ifBlank { "UND" } ?: "UND"
+                        val rawLang = format.language?.trim().orEmpty()
+                        val isUnd = rawLang.isBlank() || rawLang.equals("und", ignoreCase = true)
+                        val lang = if (isUnd) "Unknown" else rawLang.uppercase()
                         val label = format.label?.takeIf { it.isNotBlank() } ?: lang
                         subs.add(
                             TrackOption(
@@ -619,11 +642,13 @@ class CorinPlayerController(
         val sortedVideos = videos
             .sortedWith(compareByDescending<VideoTrackOption> { it.height }.thenByDescending { it.bitrateBps })
         val selectedVideoBadge = sortedVideos.firstOrNull { it.selected && it.height > 0 }?.label
+        val selectedAudioLabel = orderedAudio.firstOrNull { it.selected }?.label ?: "Unknown"
         _state.value = _state.value.copy(
             videoTracks = sortedVideos,
             audioTracks = orderedAudio,
             subtitleTracks = subs,
-            activeResolutionLabel = selectedVideoBadge ?: _state.value.activeResolutionLabel
+            activeResolutionLabel = selectedVideoBadge ?: _state.value.activeResolutionLabel,
+            activeAudioLabel = selectedAudioLabel
         )
     }
 

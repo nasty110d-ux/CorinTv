@@ -1,6 +1,7 @@
 package com.example.core.sources
 
 import com.example.core.model.StreamCandidate
+import com.example.core.model.StreamHealthStatus
 
 enum class ResolutionOrder(
     val key: String,
@@ -65,9 +66,9 @@ enum class PreferredAudioOption(
 
 /**
  * Ranks stream candidates for BOTH streaming and downloading across ALL available resolutions (240p through 4K & 8K) using:
- * 1. Stream health (healthy streams before failed/broken streams)
+ * 1. Verified stream availability (`VERIFIED_PLAYABLE` > `REACHABLE` > `UNVERIFIED` > `FAILED`)
  * 2. Strict 3-tier Audio Fallback Sequence: (Preferred Audio > English > Original)
- * 3. Unrestricted resolution order (High to Low: 8K -> 4K -> 1440p -> 1080p -> 720p -> 480p -> 360p, or Low to High)
+ * 3. Unrestricted resolution order (High to Low or Low to High; unknown heights remain 0 and are never fabricated)
  * 4. Lowest latency tie-breaker
  */
 object SmartStreamRanker {
@@ -88,6 +89,10 @@ object SmartStreamRanker {
     private val RE_HLS_TOKEN = Regex("(?<![a-z0-9])hls(?![a-z0-9])")
     private val RE_DASH_TOKEN = Regex("(?<![a-z0-9])dash(?![a-z0-9])")
 
+    /**
+     * Detects explicit video resolution height when declared in metadata.
+     * Returns 0 when resolution is not explicitly stated (never fabricates 720p).
+     */
     fun detectResolutionHeight(text: String, url: String = ""): Int {
         val hay = "$text $url".lowercase()
         return when {
@@ -103,9 +108,8 @@ object SmartStreamRanker {
             RE_4K_STANDALONE.containsMatchIn(hay) -> 2160
             RE_2K_STANDALONE.containsMatchIn(hay) -> 1440
             RE_FHD_STANDALONE.containsMatchIn(hay) -> 1080
-            hay.contains("hdrip") || hay.contains("web-dl") || hay.contains("webrip") -> 720
             RE_SD_STANDALONE.containsMatchIn(hay) -> 480
-            else -> 720
+            else -> 0
         }
     }
 
@@ -125,8 +129,10 @@ object SmartStreamRanker {
         return RE_HLS_TOKEN.containsMatchIn(lowerMeta)
     }
 
-    fun parseResolutionHeight(candidate: StreamCandidate): Int =
-        detectResolutionHeight("${candidate.quality} ${candidate.title}", candidate.streamUrl)
+    fun parseResolutionHeight(candidate: StreamCandidate): Int {
+        if (candidate.verifiedHeight > 0) return candidate.verifiedHeight
+        return detectResolutionHeight("${candidate.quality} ${candidate.title}", candidate.streamUrl)
+    }
 
     fun normalizeQualityBadge(candidate: StreamCandidate): String {
         if (candidate.isLive) return "LIVE"
@@ -139,8 +145,25 @@ object SmartStreamRanker {
             h >= 720 -> "720p"
             h >= 480 -> "480p"
             h > 0 -> "${h}p"
-            else -> candidate.quality.ifBlank { "HD" }
+            else -> {
+                val explicit = candidate.quality.trim()
+                if (explicit.equals("HLS", true) || explicit.equals("DASH", true) ||
+                    explicit.equals("OFFLINE", true) || explicit.equals("LOCAL", true) ||
+                    explicit.equals("AUDIO", true)
+                ) {
+                    explicit.uppercase()
+                } else {
+                    "Unknown"
+                }
+            }
         }
+    }
+
+    fun effectiveHealthRank(candidate: StreamCandidate): Int = when (candidate.healthStatus) {
+        StreamHealthStatus.VERIFIED_PLAYABLE -> 0
+        StreamHealthStatus.REACHABLE -> 1
+        StreamHealthStatus.FAILED -> 3
+        StreamHealthStatus.UNVERIFIED -> if (candidate.isHealthy) 1 else 2
     }
 
     fun matchesPreferredAudio(candidate: StreamCandidate, option: PreferredAudioOption): Boolean {
@@ -166,7 +189,7 @@ object SmartStreamRanker {
      * Tier 0 = Preferred Audio
      * Tier 1 = English (fallback when Preferred Audio is not found)
      * Tier 2 = Original / Multi-Audio (fallback when neither Preferred nor English is explicitly tagged)
-     * Tier 3 = Other non-matching audio language
+     * Tier 3 = Other / Unknown language
      */
     fun audioSequenceTier(candidate: StreamCandidate, preferred: PreferredAudioOption): Int {
         return when (preferred) {
@@ -197,24 +220,28 @@ object SmartStreamRanker {
      * Returns a user-friendly label describing how this candidate matched the (Preferred Audio > English > Original) sequence.
      */
     fun audioSequenceMatchLabel(candidate: StreamCandidate, preferred: PreferredAudioOption): String {
+        val lang = candidate.language.trim()
+        if (lang.isBlank() || lang.equals("Unknown", ignoreCase = true)) {
+            return "Unknown"
+        }
         val tier = audioSequenceTier(candidate, preferred)
         return when (preferred) {
             PreferredAudioOption.ORIGINAL -> when (tier) {
                 0 -> "Original"
                 1 -> "English"
-                else -> candidate.language.ifBlank { "Original" }
+                else -> lang
             }
             PreferredAudioOption.EN -> when (tier) {
                 0 -> "English (Preferred)"
                 1 -> "Original"
-                else -> candidate.language.ifBlank { "Original" }
+                else -> lang
             }
             else -> when (tier) {
                 0 -> "${preferred.label} (Preferred)"
                 1 -> "Dual Audio (Hindi+Eng)"
                 2 -> "English (Fallback)"
                 3 -> "Original"
-                else -> candidate.language.ifBlank { "Original" }
+                else -> lang
             }
         }
     }
@@ -228,9 +255,11 @@ object SmartStreamRanker {
         val audioPref = PreferredAudioOption.fromCode(preferredAudioCode)
 
         val comparator = Comparator<StreamCandidate> { a, b ->
-            // 1. Healthy streams before known-broken streams
-            if (a.isHealthy != b.isHealthy) {
-                return@Comparator if (a.isHealthy) -1 else 1
+            // 1. Verified playable / reachable streams before unverified and failed streams
+            val healthA = effectiveHealthRank(a)
+            val healthB = effectiveHealthRank(b)
+            if (healthA != healthB) {
+                return@Comparator healthA.compareTo(healthB)
             }
 
             // 2. Strict 3-step Audio Fallback Sequence: (Preferred Audio > English > Original)
@@ -240,10 +269,13 @@ object SmartStreamRanker {
                 return@Comparator tierA.compareTo(tierB)
             }
 
-            // 3. Unrestricted resolution priority: High->Low (8K -> 4K -> 1440p -> 1080p -> 720p -> 480p -> 360p) or Low->High
+            // 3. Unrestricted resolution priority: known resolutions ordered High->Low or Low->High;
+            //    unknown resolution (0) sorts after known resolutions.
             val hA = parseResolutionHeight(a)
             val hB = parseResolutionHeight(b)
             if (hA != hB) {
+                if (hA == 0) return@Comparator 1
+                if (hB == 0) return@Comparator -1
                 return@Comparator when (resolutionOrder) {
                     ResolutionOrder.HIGH_TO_LOW -> hB.compareTo(hA)
                     ResolutionOrder.LOW_TO_HIGH -> hA.compareTo(hB)

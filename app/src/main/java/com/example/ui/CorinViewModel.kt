@@ -24,6 +24,8 @@ import com.example.core.model.TrackingStatus
 import com.example.core.model.UserProfileDoc
 import com.example.core.model.WatchProgressDoc
 import com.example.core.model.WatchlistItemDoc
+import com.example.core.security.ProfilePinHasher
+import com.example.core.security.SafeUrlValidator
 import com.example.core.sources.CountryIptvEntry
 import com.example.core.sources.ExtensionMarketEngine
 import com.example.core.sources.ExtensionMarketSnapshot
@@ -32,6 +34,7 @@ import com.example.core.sources.MarketExtensionItem
 import com.example.core.sources.MediaCatalogRepository
 import com.example.core.sources.NuvioJsRunner
 import com.example.core.sources.PreferredAudioOption
+import com.example.core.sources.ProviderRuntimeHealth
 import com.example.core.sources.ReadOnlyRepoSummary
 import com.example.core.sources.ResolutionOrder
 import com.example.core.sources.SmartLinkClassifier
@@ -50,6 +53,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -93,7 +97,12 @@ class CorinViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), CorinPreferences())
 
     val profilesState: StateFlow<UiState<List<UserProfileDoc>>> =
-        cloudRepo.observeProfiles(currentUserId)
+        combine(cloudRepo.observeProfiles(currentUserId), preferences) { list, prefs ->
+            list.map { profile ->
+                val localHash = prefs.localProfilePinHashes[profile.id]
+                if (!localHash.isNullOrBlank()) profile.copy(pinCode = localHash) else profile
+            }
+        }
             .map<List<UserProfileDoc>, UiState<List<UserProfileDoc>>> { UiState.Success(it) }
             .catch { error -> emit(unwrapFirestoreError(error, "Failed to load profiles")) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
@@ -111,13 +120,23 @@ class CorinViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val sourcesState: StateFlow<UiState<List<MediaSourceDoc>>> =
-        cloudRepo.observeSources(currentUserId)
+        combine(cloudRepo.observeSources(currentUserId), preferences) { list, prefs ->
+            list.map { source ->
+                val localUrl = prefs.localSourceUrlOverrides[source.id]
+                    ?: prefs.localSourceUrlOverrides[SafeUrlValidator.stripCredentialsForCloudSync(source.url).lowercase()]
+                if (!localUrl.isNullOrBlank()) source.copy(url = localUrl) else source
+            }
+        }
             .map<List<MediaSourceDoc>, UiState<List<MediaSourceDoc>>> { UiState.Success(it) }
             .catch { error -> emit(unwrapFirestoreError(error, "Failed to load sources")) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val downloadsState: StateFlow<List<OfflineDownloadEntity>> = preferences
         .flatMapLatest { prefs -> downloadManager.observeDownloads(prefs.activeProfileId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val pausedProviders: StateFlow<List<ProviderRuntimeHealth>> = catalogRepo.providerHealth.healthState
+        .map { map -> map.values.filter { it.autoPaused }.sortedBy { it.providerName.lowercase() } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val _homeState = MutableStateFlow<UiState<HomeCatalogBundle>>(UiState.Loading)
@@ -188,6 +207,9 @@ class CorinViewModel(
     private var lastRepoSignature: String? = null
 
     init {
+        viewModelScope.launch {
+            runCatching { downloadManager.reconcileStaleDownloads() }
+        }
         viewModelScope.launch {
             val initialPrefs = preferencesManager.preferencesFlow.first()
             cloudRepo.ensureDefaultData(
@@ -429,12 +451,12 @@ class CorinViewModel(
             listOf(
                 StreamCandidate(
                     id = "direct_${media.id}",
-                    title = "${media.title} • Instant HD Stream",
+                    title = media.title,
                     streamUrl = media.directStreamUrl,
                     sourceName = media.sourceOrigin,
-                    quality = if (media.directStreamUrl.contains("m3u8")) "1080p HLS" else "1080p MP4",
-                    latencyMs = 15L,
-                    isHealthy = true
+                    quality = if (media.directStreamUrl.contains("m3u8", ignoreCase = true)) "HLS" else "Unknown",
+                    latencyMs = 0L,
+                    isHealthy = false
                 )
             )
         } else emptyList()
@@ -729,7 +751,7 @@ class CorinViewModel(
             title = "${media.title} • Custom Stream",
             streamUrl = trimmed,
             sourceName = "Direct Link",
-            quality = if (trimmed.contains("m3u8")) "1080p HLS" else "1080p"
+            quality = if (trimmed.contains("m3u8", ignoreCase = true)) "HLS" else "Unknown"
         )
         launchPlayer(media = media, episode = episode, candidates = listOf(candidate), preserveExactOrder = true)
     }
@@ -755,7 +777,7 @@ class CorinViewModel(
                             title = targetEpisode.title,
                             streamUrl = url,
                             sourceName = "CorinTv",
-                            quality = "720p"
+                            quality = "Unknown"
                         )
                     )
                 } ?: currentRequest.candidates
@@ -820,7 +842,7 @@ class CorinViewModel(
             title = progress.title,
             streamUrl = progress.streamUrl,
             sourceName = progress.sourceLabel.ifBlank { "Resume Stream" },
-            quality = "1080p",
+            quality = "Unknown",
             isLive = MediaType.fromRaw(progress.mediaType) == MediaType.LIVETV
         )
         _activeSkipIntervals.value = emptyList()
@@ -973,52 +995,32 @@ class CorinViewModel(
         val activeProfile = currentActiveProfile()
         val autoDeleteHours = activeProfile?.autoDeleteHours ?: 48L
         val resOrder = preferences.value.resolutionOrder
-        val audioPref = PreferredAudioOption.fromCode(preferences.value.preferredAudioLanguage)
         val allDetailStreams = _detailState.value?.resolvedStreams.orEmpty()
-        // Prefer downloadable non-DASH candidates matching (Preferred Audio > English > Original), with automatic fallback mirrors
-        val candidateQueue = buildList {
-            if (!SmartStreamRanker.isDashCandidate(candidate)) {
-                add(candidate)
-            }
-            addAll(
-                allDetailStreams.filter {
-                    !SmartStreamRanker.isDashCandidate(it) && it.streamUrl != candidate.streamUrl
-                }
-            )
-            if (isEmpty()) add(candidate)
-        }.take(4)
+        val primary = if (!SmartStreamRanker.isDashCandidate(candidate)) {
+            candidate
+        } else {
+            allDetailStreams.firstOrNull { !SmartStreamRanker.isDashCandidate(it) } ?: candidate
+        }
 
-        val primary = candidateQueue.first()
         val dlId = "${preferences.value.activeProfileId}_${media.id}_${episode?.episodeNumber ?: 0}"
-        val qualityBadge = SmartStreamRanker.normalizeQualityBadge(primary)
-        val audioLabel = SmartStreamRanker.audioSequenceMatchLabel(primary, audioPref)
-        postBanner("Downloading \"${media.title}\" ($audioLabel · $qualityBadge · ${primary.sourceName})")
         viewModelScope.launch {
-            var finalResult: Result<Unit> = Result.failure(IllegalStateException("No downloadable stream"))
-            for ((attemptIdx, mirror) in candidateQueue.withIndex()) {
-                if (attemptIdx > 0) {
-                    val mBadge = SmartStreamRanker.normalizeQualityBadge(mirror)
-                    postBanner("Retrying download via ${mirror.sourceName} ($mBadge)…")
-                }
-                finalResult = downloadManager.enqueueDownload(
-                    id = dlId,
-                    profileId = preferences.value.activeProfileId,
-                    mediaId = media.id,
-                    mediaType = media.type.name,
-                    title = media.title,
-                    episodeTitle = episode?.let { "S${it.seasonNumber}E${it.episodeNumber} • ${it.title}" } ?: media.year,
-                    posterUrl = media.posterUrl,
-                    streamUrl = mirror.streamUrl,
-                    autoDeleteHours = autoDeleteHours,
-                    headers = mirror.headers,
-                    resolutionOrder = resOrder
-                )
-                if (finalResult.isSuccess) break
-            }
-            if (finalResult.isSuccess) {
-                postBanner("Downloaded \"${media.title}\" for offline viewing")
+            val result = downloadManager.scheduleDownload(
+                id = dlId,
+                profileId = preferences.value.activeProfileId,
+                mediaId = media.id,
+                mediaType = media.type.name,
+                title = media.title,
+                episodeTitle = episode?.let { "S${it.seasonNumber}E${it.episodeNumber} • ${it.title}" } ?: media.year,
+                posterUrl = media.posterUrl,
+                streamUrl = primary.streamUrl,
+                autoDeleteHours = autoDeleteHours,
+                headers = primary.headers,
+                resolutionOrder = resOrder
+            )
+            if (result.isSuccess) {
+                postBanner("Queued \"${media.title}\" for background download")
             } else {
-                postBanner("Download failed: ${finalResult.exceptionOrNull()?.localizedMessage ?: "Network error"}")
+                postBanner("Could not start download: ${result.exceptionOrNull()?.localizedMessage ?: "Unsupported link"}")
             }
         }
     }
@@ -1028,9 +1030,8 @@ class CorinViewModel(
         val autoDeleteHours = activeProfile?.autoDeleteHours ?: 48L
         val resOrder = preferences.value.resolutionOrder
         val savedHeaders = OfflineDownloadManager.decodeHeaders(download.headersJson)
-        postBanner("Retrying download \"${download.title}\"…")
         viewModelScope.launch {
-            val res = downloadManager.enqueueDownload(
+            val res = downloadManager.scheduleDownload(
                 id = download.id,
                 profileId = download.profileId,
                 mediaId = download.mediaId,
@@ -1044,10 +1045,17 @@ class CorinViewModel(
                 resolutionOrder = resOrder
             )
             if (res.isSuccess) {
-                postBanner("Downloaded \"${download.title}\" successfully")
+                postBanner("Queued \"${download.title}\" to retry")
             } else {
-                postBanner("Retry failed: ${res.exceptionOrNull()?.localizedMessage ?: "Network error"}")
+                postBanner("Could not retry download: ${res.exceptionOrNull()?.localizedMessage ?: "Unsupported link"}")
             }
+        }
+    }
+
+    fun cancelOfflineDownload(id: String) {
+        viewModelScope.launch {
+            downloadManager.cancelDownload(id)
+            postBanner("Cancelled download")
         }
     }
 
@@ -1163,6 +1171,10 @@ class CorinViewModel(
                 description = resolvedDesc
             )
             if (res.isSuccess) {
+                if (SafeUrlValidator.containsCredentialsOrTokens(classified.normalizedUrl)) {
+                    val overrideKey = SafeUrlValidator.stripCredentialsForCloudSync(classified.normalizedUrl).lowercase()
+                    preferencesManager.setLocalSourceUrlOverride(overrideKey, classified.normalizedUrl)
+                }
                 postBanner("Added ${classified.sourceType.label}: $resolvedName")
                 if (classified.sourceType == SourceType.DIRECT_STREAM) {
                     launchLiveChannel(
@@ -1209,15 +1221,40 @@ class CorinViewModel(
     }
 
     fun deleteSource(sourceId: String) {
-        val targetName = currentSources().firstOrNull { it.id == sourceId }?.name
+        val target = currentSources().firstOrNull { it.id == sourceId }
+        val targetName = target?.name
         if (_inspectedRepo.value?.first?.id == sourceId) {
             _inspectedRepo.value = null
         }
         catalogRepo.clearAllCaches()
         viewModelScope.launch {
             cloudRepo.removeSource(sourceId)
+            preferencesManager.setLocalSourceUrlOverride(sourceId, null)
+            target?.url?.let {
+                preferencesManager.setLocalSourceUrlOverride(
+                    SafeUrlValidator.stripCredentialsForCloudSync(it).lowercase(),
+                    null
+                )
+            }
             postBanner(if (!targetName.isNullOrBlank()) "Removed \"$targetName\"" else "Source removed")
         }
+    }
+
+    fun setAllowLegacyHttpSources(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesManager.setAllowLegacyHttpSources(enabled)
+            catalogRepo.clearAllCaches()
+            postBanner(
+                if (enabled) "Legacy HTTP sources enabled"
+                else "HTTPS-only mode enabled"
+            )
+        }
+    }
+
+    fun resetPausedProviders() {
+        catalogRepo.providerHealth.resetAll()
+        catalogRepo.clearAllCaches()
+        postBanner("Re-enabled paused providers")
     }
 
     fun inspectRepoSource(source: MediaSourceDoc) {
@@ -1467,8 +1504,12 @@ class CorinViewModel(
 
     fun createProfile(name: String, avatarKey: String, kidsMode: Boolean, pinCode: String?, autoDeleteHours: Long) {
         viewModelScope.launch {
-            val res = cloudRepo.createProfile(name, avatarKey, kidsMode, pinCode, autoDeleteHours)
+            val hashedPin = pinCode?.trim()?.takeIf { it.isNotBlank() }?.let { ProfilePinHasher.hashPin(it) }
+            val res = cloudRepo.createProfile(name, avatarKey, kidsMode, hashedPin, autoDeleteHours)
             res.onSuccess { newId ->
+                if (!hashedPin.isNullOrBlank()) {
+                    preferencesManager.setProfilePinHash(newId, hashedPin)
+                }
                 preferencesManager.setActiveProfile(newId)
                 postBanner("Switched to profile \"$name\"")
             }.onFailure { err ->
@@ -1493,6 +1534,7 @@ class CorinViewModel(
         viewModelScope.launch {
             val res = cloudRepo.deleteProfile(profileId)
             res.onSuccess {
+                preferencesManager.setProfilePinHash(profileId, null)
                 if (preferences.value.activeProfileId == profileId) {
                     val fallback = currentList.firstOrNull { it.id != profileId }
                     if (fallback != null) {
@@ -1600,7 +1642,7 @@ class CorinViewModel(
                             org.json.JSONObject()
                                 .put("name", s.name)
                                 .put("type", s.sourceType)
-                                .put("url", s.url)
+                                .put("url", SafeUrlValidator.stripCredentialsForCloudSync(s.url))
                                 .put("enabled", s.enabled)
                         )
                     }

@@ -85,6 +85,7 @@ import com.example.core.sources.ExtensionMarketSnapshot
 import com.example.core.sources.MarketEngineType
 import com.example.core.sources.MarketExtensionItem
 import com.example.core.sources.MarketRepoInfo
+import com.example.core.sources.ProviderRuntimeHealth
 import com.example.core.sources.ReadOnlyRepoSummary
 import com.example.core.sources.SmartLinkClassifier
 
@@ -120,6 +121,8 @@ fun ExtensionsHubScreen(
     sourceHealthMap: Map<String, Pair<Boolean, Long>>,
     isCheckingHealth: Boolean,
     autoUpdateExtensions: Boolean,
+    allowLegacyHttpSources: Boolean = false,
+    pausedProviders: List<ProviderRuntimeHealth> = emptyList(),
     inspectedRepo: Pair<MediaSourceDoc, ReadOnlyRepoSummary?>? = null,
     isInspectingRepo: Boolean = false,
     initialTab: ExtensionCategoryTab = ExtensionCategoryTab.ALL,
@@ -139,6 +142,8 @@ fun ExtensionsHubScreen(
     onProbeAllHealth: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onSetAutoUpdateExtensions: (Boolean) -> Unit,
+    onSetAllowLegacyHttpSources: (Boolean) -> Unit = {},
+    onResetPausedProviders: () -> Unit = {},
     onOpenFreeCountries: () -> Unit,
     onOpenLocalVideoPicker: () -> Unit,
     onOpenLocalAudioPicker: () -> Unit,
@@ -1003,6 +1008,55 @@ fun ExtensionsHubScreen(
                                                     onCheckedChange = onSetAutoUpdateExtensions
                                                 )
                                             }
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.10f))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                                    Text(
+                                                        text = "Allow legacy HTTP sources",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = "HTTPS is used by default. Turn on only for older HTTP streams or playlists.",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = allowLegacyHttpSources,
+                                                    onCheckedChange = onSetAllowLegacyHttpSources,
+                                                    modifier = Modifier.testTag("ext_legacy_http_switch")
+                                                )
+                                            }
+                                            if (pausedProviders.isNotEmpty()) {
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.10f))
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Paused after repeated failures: ${pausedProviders.joinToString(", ") { it.providerName }}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                    OutlinedButton(
+                                                        onClick = onResetPausedProviders,
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .testTag("ext_reset_paused_btn")
+                                                    ) {
+                                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text("Retry paused providers", style = MaterialTheme.typography.labelMedium)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1208,20 +1262,33 @@ fun ExtensionsHubScreen(
                         )
                     }
                     if (!ext.isPlayableNative) {
+                        val isCloudStreamBinary = ext.engine == MarketEngineType.CLOUDSTREAM &&
+                            !ext.installUrl.contains("script=", ignoreCase = true)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MarketWorkingBg,
+                            color = if (isCloudStreamBinary) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            } else {
+                                MarketWorkingBg
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            val note = if (ext.engine == MarketEngineType.NUVIO) {
-                                "Ready for streaming & offline downloads once installed."
-                            } else {
-                                "CloudStream provider — automatically bridged for live streaming & offline downloads."
+                            val note = when {
+                                ext.engine == MarketEngineType.NUVIO ->
+                                    "Ready for streaming & offline downloads once installed."
+                                isCloudStreamBinary ->
+                                    "CloudStream binary plugin (.cs3) — catalog entry only; binary plugins are not executed."
+                                else ->
+                                    "JavaScript-compatible provider — ready for streaming once installed."
                             }
                             Text(
                                 text = note,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MarketWorkingText,
+                                color = if (isCloudStreamBinary) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MarketWorkingText
+                                },
                                 modifier = Modifier.padding(12.dp)
                             )
                         }

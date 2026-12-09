@@ -1,6 +1,7 @@
 package com.example.core.data.local
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -10,6 +11,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "offline_downloads")
@@ -28,7 +31,9 @@ data class OfflineDownloadEntity(
     val sizeBytes: Long,
     val createdAtMs: Long,
     val autoDeleteAtMs: Long, // 0L means never auto-delete
-    val headersJson: String = ""
+    val headersJson: String = "",
+    @ColumnInfo(defaultValue = "") val errorMessage: String = "",
+    @ColumnInfo(defaultValue = "0") val totalBytes: Long = 0L
 )
 
 @Entity(tableName = "guest_profiles")
@@ -109,6 +114,9 @@ interface OfflineDownloadDao {
     @Query("SELECT * FROM offline_downloads WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): OfflineDownloadEntity?
 
+    @Query("SELECT * FROM offline_downloads WHERE status IN ('QUEUED', 'DOWNLOADING')")
+    suspend fun getActiveDownloads(): List<OfflineDownloadEntity>
+
     @Query("SELECT * FROM offline_downloads WHERE autoDeleteAtMs > 0 AND autoDeleteAtMs <= :nowMs")
     suspend fun getExpired(nowMs: Long): List<OfflineDownloadEntity>
 
@@ -122,6 +130,24 @@ interface OfflineDownloadDao {
         progress: Int,
         sizeBytes: Long,
         localPath: String
+    )
+
+    @Query("UPDATE offline_downloads SET status = :status, progressPercent = :progress, sizeBytes = :sizeBytes, totalBytes = :totalBytes, localFilePath = :localPath, errorMessage = :errorMessage WHERE id = :id")
+    suspend fun updateProgressFull(
+        id: String,
+        status: String,
+        progress: Int,
+        sizeBytes: Long,
+        totalBytes: Long,
+        localPath: String,
+        errorMessage: String
+    )
+
+    @Query("UPDATE offline_downloads SET status = :status, errorMessage = :errorMessage WHERE id = :id")
+    suspend fun updateStatusAndError(
+        id: String,
+        status: String,
+        errorMessage: String
     )
 
     @Query("DELETE FROM offline_downloads WHERE id = :id")
@@ -196,8 +222,8 @@ interface GuestVaultDao {
         LocalProgressEntity::class,
         LocalSourceEntity::class
     ],
-    version = 3,
-    exportSchema = false
+    version = 4,
+    exportSchema = true
 )
 abstract class CorinDatabase : RoomDatabase() {
     abstract fun offlineDownloadDao(): OfflineDownloadDao
@@ -207,14 +233,115 @@ abstract class CorinDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: CorinDatabase? = null
 
+        private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+            db.query("PRAGMA table_info($table)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0 && cursor.getString(nameIdx).equals(column, ignoreCase = true)) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `guest_profiles` (
+                        `id` TEXT NOT NULL, `name` TEXT NOT NULL, `avatarKey` TEXT NOT NULL,
+                        `kidsMode` INTEGER NOT NULL, `pinCode` TEXT, `preferredAudioLang` TEXT NOT NULL,
+                        `preferredSubLang` TEXT NOT NULL, `autoDeleteHours` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `guest_watchlist` (
+                        `id` TEXT NOT NULL, `profileId` TEXT NOT NULL, `mediaId` TEXT NOT NULL,
+                        `mediaType` TEXT NOT NULL, `title` TEXT NOT NULL, `posterUrl` TEXT NOT NULL,
+                        `backdropUrl` TEXT NOT NULL, `year` TEXT NOT NULL, `rating` REAL NOT NULL,
+                        `trackingStatus` TEXT NOT NULL, `favorite` INTEGER NOT NULL,
+                        `episodesWatched` INTEGER NOT NULL, `totalEpisodes` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `guest_progress` (
+                        `id` TEXT NOT NULL, `profileId` TEXT NOT NULL, `mediaId` TEXT NOT NULL,
+                        `mediaType` TEXT NOT NULL, `title` TEXT NOT NULL, `episodeTitle` TEXT NOT NULL,
+                        `posterUrl` TEXT NOT NULL, `backdropUrl` TEXT NOT NULL, `seasonNumber` INTEGER NOT NULL,
+                        `episodeNumber` INTEGER NOT NULL, `positionMs` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL, `streamUrl` TEXT NOT NULL, `sourceLabel` TEXT NOT NULL,
+                        `completed` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `guest_sources` (
+                        `id` TEXT NOT NULL, `name` TEXT NOT NULL, `sourceType` TEXT NOT NULL,
+                        `url` TEXT NOT NULL, `description` TEXT NOT NULL, `enabled` INTEGER NOT NULL,
+                        `priority` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "offline_downloads", "headersJson")) {
+                    db.execSQL(
+                        "ALTER TABLE `offline_downloads` ADD COLUMN `headersJson` TEXT NOT NULL DEFAULT ''"
+                    )
+                }
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "offline_downloads", "errorMessage")) {
+                    db.execSQL(
+                        "ALTER TABLE `offline_downloads` ADD COLUMN `errorMessage` TEXT NOT NULL DEFAULT ''"
+                    )
+                }
+                if (!hasColumn(db, "offline_downloads", "totalBytes")) {
+                    db.execSQL(
+                        "ALTER TABLE `offline_downloads` ADD COLUMN `totalBytes` INTEGER NOT NULL DEFAULT 0"
+                    )
+                }
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4
+        )
+
         fun getInstance(context: Context): CorinDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     CorinDatabase::class.java,
                     "corintv_local.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    .addMigrations(*ALL_MIGRATIONS)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
 }
+

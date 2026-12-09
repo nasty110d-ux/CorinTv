@@ -111,6 +111,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.example.core.data.firebase.CorinCloudRepository
 import com.example.core.data.local.CorinDatabase
 import com.example.core.data.local.CorinPreferences
@@ -120,7 +124,11 @@ import com.example.core.data.local.OfflineDownloadManager
 import com.example.core.data.local.PreferencesManager
 import com.example.core.model.SourceType
 import com.example.core.sources.ExtensionMarketEngine
+import com.example.core.sources.IptvM3uParser
 import com.example.core.sources.MediaCatalogRepository
+import com.example.core.sources.NuvioJsRunner
+import com.example.core.sources.StremioAddonClient
+import com.example.core.sources.WiderProvidersEngine
 import com.example.ui.CorinViewModel
 import com.example.ui.UiState
 import com.example.ui.auth.AuthScreen
@@ -147,6 +155,8 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     private var isInPipModeState by mutableStateOf(false)
@@ -155,6 +165,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        configureBoundedCoilLoader()
         DownloadExpiryWorker.schedulePeriodicSweep(this)
         setContent {
             CorinAppRoot(
@@ -179,6 +190,26 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         if (isPlayerPlayingForPip) {
             enterCorinPipMode()
+        }
+    }
+
+    private fun configureBoundedCoilLoader() {
+        val appCtx = applicationContext
+        Coil.setImageLoader {
+            ImageLoader.Builder(appCtx)
+                .memoryCache {
+                    MemoryCache.Builder(appCtx)
+                        .maxSizePercent(0.20)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(appCtx.cacheDir, "corin_image_cache"))
+                        .maxSizeBytes(50L * 1024L * 1024L)
+                        .build()
+                }
+                .crossfade(true)
+                .build()
         }
     }
 
@@ -370,6 +401,7 @@ private fun CorinMainShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val allowLegacyHttpRef = remember { AtomicBoolean(false) }
 
     val viewModel: CorinViewModel = viewModel(
         key = if (isGuestMode) "guest_vm" else "cloud_vm_$currentUserId",
@@ -384,12 +416,22 @@ private fun CorinMainShell(
                     val db = FirebaseFirestore.getInstance(databaseId)
                     CorinCloudRepository(db)
                 }
-                val runner = com.example.core.sources.NuvioJsRunner(app).also { it.warmUp() }
+                val legacyProvider: () -> Boolean = { allowLegacyHttpRef.get() }
+                val runner = NuvioJsRunner(app, allowLegacyHttpProvider = legacyProvider).also { it.warmUp() }
                 CorinViewModel(
                     currentUserId = currentUserId,
                     cloudRepo = userStore,
-                    catalogRepo = MediaCatalogRepository(nuvioRunner = runner),
-                    downloadManager = OfflineDownloadManager(app, localDb.offlineDownloadDao()),
+                    catalogRepo = MediaCatalogRepository(
+                        stremio = StremioAddonClient(allowLegacyHttpProvider = legacyProvider),
+                        iptvParser = IptvM3uParser(allowLegacyHttpProvider = legacyProvider),
+                        widerProviders = WiderProvidersEngine(allowLegacyHttpProvider = legacyProvider),
+                        nuvioRunner = runner
+                    ),
+                    downloadManager = OfflineDownloadManager(
+                        context = app,
+                        dao = localDb.offlineDownloadDao(),
+                        allowLegacyHttpProvider = legacyProvider
+                    ),
                     preferencesManager = preferencesManager
                 )
             }
@@ -397,11 +439,15 @@ private fun CorinMainShell(
     )
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    LaunchedEffect(preferences.allowLegacyHttpSources) {
+        allowLegacyHttpRef.set(preferences.allowLegacyHttpSources)
+    }
     val profilesState by viewModel.profilesState.collectAsStateWithLifecycle()
     val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
     val progressState by viewModel.progressState.collectAsStateWithLifecycle()
     val sourcesState by viewModel.sourcesState.collectAsStateWithLifecycle()
     val downloads by viewModel.downloadsState.collectAsStateWithLifecycle()
+    val pausedProviders by viewModel.pausedProviders.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val activeHomeProvider by viewModel.activeHomeProvider.collectAsStateWithLifecycle()
     val exploreFilter by viewModel.exploreFilter.collectAsStateWithLifecycle()
@@ -629,6 +675,7 @@ private fun CorinMainShell(
                         resolutionOrder = preferences.resolutionOrder,
                         onPlayOffline = { viewModel.launchFromOfflineDownload(it) },
                         onRetryDownload = { viewModel.retryOfflineDownload(it) },
+                        onCancelDownload = { viewModel.cancelOfflineDownload(it) },
                         onDeleteDownload = { viewModel.deleteOfflineDownload(it) },
                         onChangeAutoDeleteHours = { viewModel.updateAutoDeleteHours(it) },
                         onRunExpirySweep = { viewModel.runExpirySweepNow() },
@@ -644,6 +691,8 @@ private fun CorinMainShell(
                         sourceHealthMap = sourceHealth,
                         isCheckingHealth = isCheckingHealth,
                         autoUpdateExtensions = preferences.autoUpdateExtensions,
+                        allowLegacyHttpSources = preferences.allowLegacyHttpSources,
+                        pausedProviders = pausedProviders,
                         inspectedRepo = inspectedRepo,
                         isInspectingRepo = isInspectingRepo,
                         initialTab = extensionsInitialTab,
@@ -663,6 +712,8 @@ private fun CorinMainShell(
                         onProbeAllHealth = { viewModel.probeAllSourcesHealth() },
                         onCheckForUpdates = { viewModel.refreshAllExtensions() },
                         onSetAutoUpdateExtensions = { viewModel.setAutoUpdateExtensions(it) },
+                        onSetAllowLegacyHttpSources = { viewModel.setAllowLegacyHttpSources(it) },
+                        onResetPausedProviders = { viewModel.resetPausedProviders() },
                         onOpenFreeCountries = { activeOverlay = FullScreenOverlay.FREE_COUNTRIES },
                         onOpenLocalVideoPicker = { localVideoPicker.launch(arrayOf("video/*")) },
                         onOpenLocalAudioPicker = { localAudioPicker.launch(arrayOf("audio/*")) },

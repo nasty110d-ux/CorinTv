@@ -11,6 +11,7 @@ import com.example.core.model.SearchSourceGroup
 import com.example.core.model.SourceStreamDiagnostic
 import com.example.core.model.SourceType
 import com.example.core.model.StreamCandidate
+import com.example.core.model.StreamHealthStatus
 import com.example.core.model.StreamResolutionResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -40,7 +41,8 @@ class MediaCatalogRepository(
     val widerProviders: WiderProvidersEngine = WiderProvidersEngine(),
     val marketEngine: ExtensionMarketEngine = ExtensionMarketEngine(),
     val nuvioRunner: NuvioJsRunner = NuvioJsRunner(null),
-    val realTimeProviders: RealTimeProviderClient = RealTimeProviderClient()
+    val realTimeProviders: RealTimeProviderClient = RealTimeProviderClient(),
+    val providerHealth: ProviderHealthTracker = ProviderHealthTracker()
 ) {
 
     private data class CachedHome(
@@ -288,24 +290,32 @@ class MediaCatalogRepository(
         val extraSeries = allExtraItems.filter { it.type == MediaType.SERIES }
         val extraDramas = allExtraItems.filter { it.type == MediaType.DRAMA }
 
-        val movies = deduplicateBySourceAndTitle(repoItems.filter { it.type == MediaType.MOVIE } + cinemetaMovies + customItems.filter { it.type == MediaType.MOVIE })
-        val series = deduplicateBySourceAndTitle(repoItems.filter { it.type == MediaType.SERIES } + cinemetaSeries + customItems.filter { it.type == MediaType.SERIES })
-        val dramas = deduplicateBySourceAndTitle(extraDramas + cinemetaDramas)
-        val anime = deduplicateBySourceAndTitle(repoItems.filter { it.type == MediaType.ANIME } + cinemetaAnime + customItems.filter { it.type == MediaType.ANIME })
+        val movies = CatalogMetadataMatcher.deduplicateAndSynchronize(
+            repoItems.filter { it.type == MediaType.MOVIE } + cinemetaMovies + customItems.filter { it.type == MediaType.MOVIE }
+        )
+        val series = CatalogMetadataMatcher.deduplicateAndSynchronize(
+            repoItems.filter { it.type == MediaType.SERIES } + cinemetaSeries + customItems.filter { it.type == MediaType.SERIES }
+        )
+        val dramas = CatalogMetadataMatcher.deduplicateAndSynchronize(extraDramas + cinemetaDramas)
+        val anime = CatalogMetadataMatcher.deduplicateAndSynchronize(
+            repoItems.filter { it.type == MediaType.ANIME } + cinemetaAnime + customItems.filter { it.type == MediaType.ANIME }
+        )
 
-        val spotlight = buildList {
-            repoItems.groupBy { it.sourceOrigin.lowercase() }.values.forEach { list ->
-                list.firstOrNull()?.let { add(it) }
-                list.getOrNull(1)?.let { add(it) }
+        val spotlight = CatalogMetadataMatcher.deduplicateAndSynchronize(
+            buildList {
+                repoItems.groupBy { it.sourceOrigin.lowercase() }.values.forEach { list ->
+                    list.firstOrNull()?.let { add(it) }
+                    list.getOrNull(1)?.let { add(it) }
+                }
+                customItems.groupBy { it.sourceOrigin.lowercase() }.values.forEach { list ->
+                    list.firstOrNull()?.let { add(it) }
+                }
+                movies.firstOrNull()?.let { add(it) }
+                series.firstOrNull()?.let { add(it) }
+                anime.firstOrNull()?.let { add(it) }
+                dramas.firstOrNull()?.let { add(it) }
             }
-            customItems.groupBy { it.sourceOrigin.lowercase() }.values.forEach { list ->
-                list.firstOrNull()?.let { add(it) }
-            }
-            movies.firstOrNull()?.let { add(it) }
-            series.firstOrNull()?.let { add(it) }
-            anime.firstOrNull()?.let { add(it) }
-            dramas.firstOrNull()?.let { add(it) }
-        }.distinctBy { "${it.id}_${it.sourceOrigin}" }.take(14)
+        ).take(14)
 
         val bundle = HomeCatalogBundle(
             spotlight = spotlight,
@@ -321,17 +331,6 @@ class MediaCatalogRepository(
             homeCache[cacheKey] = CachedHome(bundle)
         }
         bundle
-    }
-
-    private fun deduplicateBySourceAndTitle(items: List<CanonicalMedia>): List<CanonicalMedia> {
-        val seen = linkedMapOf<String, CanonicalMedia>()
-        for (item in items) {
-            val key = "${item.sourceOrigin.lowercase()}_${item.title.lowercase().replace(Regex("[^a-z0-9]"), "")}_${item.type.name}"
-            if (!seen.containsKey(key)) {
-                seen[key] = item
-            }
-        }
-        return seen.values.toList()
     }
 
     suspend fun unifiedSearch(
@@ -835,16 +834,22 @@ class MediaCatalogRepository(
         // 1. Direct built-in or local stream
         val directUrl = effectiveEpisode?.streamUrl ?: media.directStreamUrl
         if (!directUrl.isNullOrBlank()) {
+            val directQuality = when {
+                directUrl.contains(".m3u8", ignoreCase = true) -> "HLS"
+                directUrl.contains(".mpd", ignoreCase = true) -> "DASH"
+                else -> "Unknown"
+            }
             candidates.add(
                 StreamCandidate(
                     id = "direct_${media.id}",
-                    title = "${media.title} • Instant HD Stream",
+                    title = "${media.title} • Direct Stream",
                     streamUrl = directUrl,
                     sourceName = media.sourceOrigin,
-                    quality = if (directUrl.contains("m3u8")) "1080p HLS" else "1080p MP4",
-                    language = "Original",
+                    quality = directQuality,
+                    language = "Unknown",
                     latencyMs = 18L,
-                    isHealthy = true
+                    isHealthy = true,
+                    healthStatus = StreamHealthStatus.REACHABLE
                 )
             )
             diagnostics.add(
@@ -862,37 +867,62 @@ class MediaCatalogRepository(
                 !isOfficialAllInOneSource(it) &&
                 !it.url.contains("v3-cinemeta.strem.io", ignoreCase = true) &&
                 !it.url.contains("opensubtitles", ignoreCase = true)
-        }
+        }.distinctBy { it.url.trim().lowercase() }
 
         val explicitSubProviders = userSources.filter {
             it.enabled && !ExtensionMarketEngine.isParentRepo(it) &&
                 SourceType.fromRaw(it.sourceType) == SourceType.REPO_PREVIEW
-        }
+        }.distinctBy { NuvioJsRunner.stripScriptQueryParam(it.url).trim().lowercase() }
         val parentRepos = userSources.filter { isEnabledNuvioOrCloudStreamParentRepo(it) }
 
-        val resolvedSubTargets = explicitSubProviders.mapNotNull { src ->
-            val script = resolveNuvioProviderScriptUrl(src)
-            if (script != null) {
-                val engineTag = if (src.url.contains("nuvio", true) || src.description.contains("nuvio", true)) "Nuvio" else "CloudStream"
-                Triple(src.name, script, engineTag)
-            } else {
-                null
+        val movieBoxSubProvider = explicitSubProviders.firstOrNull { RealTimeProviderClient.isMovieBoxProvider(it.name) }
+        val castleSubProvider = explicitSubProviders.firstOrNull { RealTimeProviderClient.isCastleProvider(it.name) }
+
+        // Keep native-handled providers (MovieBox & Castle) strictly on their native route;
+        // do NOT duplicate them through WebView JS execution.
+        val resolvedSubTargets = explicitSubProviders
+            .filterNot {
+                RealTimeProviderClient.isMovieBoxProvider(it.name) ||
+                    RealTimeProviderClient.isCastleProvider(it.name)
             }
+            .mapNotNull { src ->
+                val script = resolveNuvioProviderScriptUrl(src)
+                if (script != null) {
+                    val engineTag = if (src.url.contains("nuvio", true) || src.description.contains("nuvio", true)) "Nuvio" else "CloudStream"
+                    Triple(src.name, script, engineTag)
+                } else {
+                    null
+                }
+            }
+            .distinctBy { it.second.lowercase() }
+
+        val parentRepoDiscoveredEntries = if (explicitSubProviders.isEmpty() && parentRepos.isNotEmpty()) {
+            parentRepos.flatMap { repo ->
+                val (repoInfo, entries) = runCatching { marketEngine.fetchSingleRepoEntries(repo) }
+                    .getOrDefault(null to emptyList())
+                val engineTag = if (repoInfo?.engine == MarketEngineType.CLOUDSTREAM) "CloudStream" else "Nuvio"
+                entries
+                    .filter { it.scriptUrl.startsWith("http://", true) || it.scriptUrl.startsWith("https://", true) }
+                    .take(6)
+                    .map { Triple(it.name, it.scriptUrl, engineTag) }
+            }.distinctBy { it.second.lowercase() }
+        } else {
+            emptyList()
         }
+
+        val hasMovieBoxActive = movieBoxSubProvider != null ||
+            parentRepoDiscoveredEntries.any { RealTimeProviderClient.isMovieBoxProvider(it.first) }
+        val hasCastleActive = castleSubProvider != null ||
+            parentRepoDiscoveredEntries.any { RealTimeProviderClient.isCastleProvider(it.first) }
 
         val activeNuvioTargets: List<Triple<String, String, String>> = when {
             resolvedSubTargets.isNotEmpty() -> resolvedSubTargets.take(8)
-            parentRepos.isNotEmpty() -> {
-                parentRepos.flatMap { repo ->
-                    val (repoInfo, entries) = runCatching { marketEngine.fetchSingleRepoEntries(repo) }
-                        .getOrDefault(null to emptyList())
-                    val engineTag = if (repoInfo?.engine == MarketEngineType.CLOUDSTREAM) "CloudStream" else "Nuvio"
-                    entries
-                        .filter { it.scriptUrl.startsWith("http://", true) || it.scriptUrl.startsWith("https://", true) }
-                        .take(5)
-                        .map { Triple(it.name, it.scriptUrl, engineTag) }
-                }.distinctBy { it.second }.take(8)
-            }
+            parentRepoDiscoveredEntries.isNotEmpty() -> parentRepoDiscoveredEntries
+                .filterNot {
+                    RealTimeProviderClient.isMovieBoxProvider(it.first) ||
+                        RealTimeProviderClient.isCastleProvider(it.first)
+                }
+                .take(8)
             else -> emptyList()
         }
 
@@ -913,19 +943,21 @@ class MediaCatalogRepository(
             }
         } else null
 
-        val movieBoxSubProvider = explicitSubProviders.firstOrNull { RealTimeProviderClient.isMovieBoxProvider(it.name) }
-        val castleSubProvider = explicitSubProviders.firstOrNull { RealTimeProviderClient.isCastleProvider(it.name) }
-
-        val hasMovieBoxActive = movieBoxSubProvider != null ||
-            activeNuvioTargets.any { RealTimeProviderClient.isMovieBoxProvider(it.first) }
-        val hasCastleActive = castleSubProvider != null ||
-            activeNuvioTargets.any { RealTimeProviderClient.isCastleProvider(it.first) }
-
         val movieBoxLabel = movieBoxSubProvider?.name ?: "MovieBox (Web)"
         val castleLabel = castleSubProvider?.name ?: "Castle TV"
 
         val nativeMovieBoxJob = if (hasMovieBoxActive) {
             async {
+                val providerKey = "native_moviebox"
+                if (providerHealth.isAutoPaused(providerKey)) {
+                    return@async emptyList<StreamCandidate>() to SourceStreamDiagnostic(
+                        sourceName = movieBoxLabel,
+                        engineLabel = "Native",
+                        streamCount = 0,
+                        statusNote = "Paused after repeated failures — tap Retry in Extensions",
+                        isAutoPaused = true
+                    )
+                }
                 var errorMsg: String? = null
                 val streams = withTimeoutOrNull(8_500L) {
                     try {
@@ -938,27 +970,44 @@ class MediaCatalogRepository(
                         throw e
                     } catch (e: Exception) {
                         errorMsg = e.localizedMessage ?: "Provider error"
-                        emptyList()
+                        null
                     }
                 }
-                if (streams == null && errorMsg == null) errorMsg = "Timed out"
-                val finalStreams = streams.orEmpty()
-                val diag = SourceStreamDiagnostic(
-                    sourceName = movieBoxLabel,
-                    engineLabel = "Nuvio",
-                    streamCount = finalStreams.size,
-                    statusNote = when {
-                        finalStreams.isNotEmpty() -> "${finalStreams.size} stream(s) ready"
-                        errorMsg != null -> errorMsg!!
-                        else -> "No matching streams found"
-                    }
-                )
-                finalStreams to diag
+                if (streams == null) {
+                    val reason = errorMsg ?: "Timed out"
+                    val state = providerHealth.recordFailure(providerKey, movieBoxLabel, reason)
+                    val note = if (state.autoPaused) "Paused after repeated failures — tap Retry in Extensions" else reason
+                    emptyList<StreamCandidate>() to SourceStreamDiagnostic(
+                        sourceName = movieBoxLabel,
+                        engineLabel = "Native",
+                        streamCount = 0,
+                        statusNote = note,
+                        isAutoPaused = state.autoPaused
+                    )
+                } else {
+                    providerHealth.recordSuccess(providerKey, movieBoxLabel)
+                    streams to SourceStreamDiagnostic(
+                        sourceName = movieBoxLabel,
+                        engineLabel = "Native",
+                        streamCount = streams.size,
+                        statusNote = if (streams.isNotEmpty()) "${streams.size} stream(s) found" else "No matching streams found"
+                    )
+                }
             }
         } else null
 
         val nativeCastleJob = if (hasCastleActive) {
             async {
+                val providerKey = "native_castle"
+                if (providerHealth.isAutoPaused(providerKey)) {
+                    return@async emptyList<StreamCandidate>() to SourceStreamDiagnostic(
+                        sourceName = castleLabel,
+                        engineLabel = "Native",
+                        streamCount = 0,
+                        statusNote = "Paused after repeated failures — tap Retry in Extensions",
+                        isAutoPaused = true
+                    )
+                }
                 var errorMsg: String? = null
                 val streams = withTimeoutOrNull(8_500L) {
                     try {
@@ -971,22 +1020,29 @@ class MediaCatalogRepository(
                         throw e
                     } catch (e: Exception) {
                         errorMsg = e.localizedMessage ?: "Provider error"
-                        emptyList()
+                        null
                     }
                 }
-                if (streams == null && errorMsg == null) errorMsg = "Timed out"
-                val finalStreams = streams.orEmpty()
-                val diag = SourceStreamDiagnostic(
-                    sourceName = castleLabel,
-                    engineLabel = "Nuvio",
-                    streamCount = finalStreams.size,
-                    statusNote = when {
-                        finalStreams.isNotEmpty() -> "${finalStreams.size} stream(s) ready"
-                        errorMsg != null -> errorMsg!!
-                        else -> "No matching streams found"
-                    }
-                )
-                finalStreams to diag
+                if (streams == null) {
+                    val reason = errorMsg ?: "Timed out"
+                    val state = providerHealth.recordFailure(providerKey, castleLabel, reason)
+                    val note = if (state.autoPaused) "Paused after repeated failures — tap Retry in Extensions" else reason
+                    emptyList<StreamCandidate>() to SourceStreamDiagnostic(
+                        sourceName = castleLabel,
+                        engineLabel = "Native",
+                        streamCount = 0,
+                        statusNote = note,
+                        isAutoPaused = state.autoPaused
+                    )
+                } else {
+                    providerHealth.recordSuccess(providerKey, castleLabel)
+                    streams to SourceStreamDiagnostic(
+                        sourceName = castleLabel,
+                        engineLabel = "Native",
+                        streamCount = streams.size,
+                        statusNote = if (streams.isNotEmpty()) "${streams.size} stream(s) found" else "No matching streams found"
+                    )
+                }
             }
         } else null
 
@@ -1000,6 +1056,16 @@ class MediaCatalogRepository(
         // 3. Query user-configured Stremio HTTP+JSON add-ons in parallel
         val stremioJobs = enabledStremioAddons.map { source ->
             async {
+                val providerKey = "stremio_${source.id.ifBlank { source.url.hashCode().toString() }}"
+                if (providerHealth.isAutoPaused(providerKey)) {
+                    return@async emptyList<StreamCandidate>() to SourceStreamDiagnostic(
+                        sourceName = source.name,
+                        engineLabel = "Stremio",
+                        streamCount = 0,
+                        statusNote = "Paused after repeated failures — tap Retry in Extensions",
+                        isAutoPaused = true
+                    )
+                }
                 var errorMsg: String? = null
                 val streams = withTimeoutOrNull(8_500L) {
                     try {
@@ -1013,22 +1079,29 @@ class MediaCatalogRepository(
                         throw e
                     } catch (e: Exception) {
                         errorMsg = e.localizedMessage ?: "Add-on error"
-                        emptyList()
+                        null
                     }
                 }
-                if (streams == null && errorMsg == null) errorMsg = "Timed out"
-                val finalStreams = streams.orEmpty()
-                val diag = SourceStreamDiagnostic(
-                    sourceName = source.name,
-                    engineLabel = "Stremio",
-                    streamCount = finalStreams.size,
-                    statusNote = when {
-                        finalStreams.isNotEmpty() -> "${finalStreams.size} stream(s) ready"
-                        errorMsg != null -> errorMsg!!
-                        else -> "No stream found for this title"
-                    }
-                )
-                finalStreams to diag
+                if (streams == null) {
+                    val reason = errorMsg ?: "Timed out"
+                    val state = providerHealth.recordFailure(providerKey, source.name, reason)
+                    val note = if (state.autoPaused) "Paused after repeated failures — tap Retry in Extensions" else reason
+                    emptyList<StreamCandidate>() to SourceStreamDiagnostic(
+                        sourceName = source.name,
+                        engineLabel = "Stremio",
+                        streamCount = 0,
+                        statusNote = note,
+                        isAutoPaused = state.autoPaused
+                    )
+                } else {
+                    providerHealth.recordSuccess(providerKey, source.name)
+                    streams to SourceStreamDiagnostic(
+                        sourceName = source.name,
+                        engineLabel = "Stremio",
+                        streamCount = streams.size,
+                        statusNote = if (streams.isNotEmpty()) "${streams.size} stream(s) found" else "No stream found for this title"
+                    )
+                }
             }
         }
 
@@ -1037,6 +1110,16 @@ class MediaCatalogRepository(
         val effectiveTmdbOrImdb = resolvedTmdbId?.takeIf { it.isNotBlank() } ?: resolvedImdbId.orEmpty()
         val nuvioJobs = activeNuvioTargets.map { (providerLabel, scriptUrl, engineTag) ->
             async {
+                val providerKey = "nuvio_${scriptUrl.lowercase()}"
+                if (providerHealth.isAutoPaused(providerKey)) {
+                    return@async emptyList<StreamCandidate>() to SourceStreamDiagnostic(
+                        sourceName = providerLabel,
+                        engineLabel = engineTag,
+                        streamCount = 0,
+                        statusNote = "Paused after repeated failures — tap Retry in Extensions",
+                        isAutoPaused = true
+                    )
+                }
                 var errorMsg: String? = null
                 val streams = withTimeoutOrNull(8_500L) {
                     try {
@@ -1059,24 +1142,29 @@ class MediaCatalogRepository(
                         throw e
                     } catch (e: Exception) {
                         errorMsg = e.localizedMessage ?: "Provider error"
-                        emptyList()
+                        null
                     }
                 }
-                if (streams == null && errorMsg == null) errorMsg = "Timed out"
-                val finalStreams = streams.orEmpty()
-                val note = when {
-                    finalStreams.isNotEmpty() -> "${finalStreams.size} stream(s) ready"
-                    errorMsg != null -> errorMsg!!
-                    effectiveTmdbOrImdb.isBlank() -> "No matching streams found"
-                    else -> "No matching streams found"
+                if (streams == null) {
+                    val reason = errorMsg ?: "Timed out"
+                    val state = providerHealth.recordFailure(providerKey, providerLabel, reason)
+                    val note = if (state.autoPaused) "Paused after repeated failures — tap Retry in Extensions" else reason
+                    emptyList<StreamCandidate>() to SourceStreamDiagnostic(
+                        sourceName = providerLabel,
+                        engineLabel = engineTag,
+                        streamCount = 0,
+                        statusNote = note,
+                        isAutoPaused = state.autoPaused
+                    )
+                } else {
+                    providerHealth.recordSuccess(providerKey, providerLabel)
+                    streams to SourceStreamDiagnostic(
+                        sourceName = providerLabel,
+                        engineLabel = engineTag,
+                        streamCount = streams.size,
+                        statusNote = if (streams.isNotEmpty()) "${streams.size} stream(s) found" else "No matching streams found"
+                    )
                 }
-                val diag = SourceStreamDiagnostic(
-                    sourceName = providerLabel,
-                    engineLabel = engineTag,
-                    streamCount = finalStreams.size,
-                    statusNote = note
-                )
-                finalStreams to diag
             }
         }
 
@@ -1107,9 +1195,15 @@ class MediaCatalogRepository(
                         title = src.name,
                         streamUrl = src.url,
                         sourceName = "Direct Link",
-                        quality = if (src.url.contains("m3u8")) "HLS" else "Direct",
+                        quality = when {
+                            src.url.contains(".m3u8", ignoreCase = true) -> "HLS"
+                            src.url.contains(".mpd", ignoreCase = true) -> "DASH"
+                            else -> "Unknown"
+                        },
+                        language = "Unknown",
                         latencyMs = 25L,
-                        isHealthy = true
+                        isHealthy = false,
+                        healthStatus = StreamHealthStatus.UNVERIFIED
                     )
                 )
                 diagnostics.add(
@@ -1117,13 +1211,16 @@ class MediaCatalogRepository(
                         sourceName = src.name,
                         engineLabel = "Direct",
                         streamCount = 1,
-                        statusNote = "Ready to play"
+                        statusNote = "Checking availability"
                     )
                 )
             }
 
+        val dedupedCandidates = candidates.distinctBy { "${it.streamUrl.trim()}_${it.sourceName.lowercase()}" }
+        val verifiedCandidates = probeTopCandidates(dedupedCandidates)
+
         val finalResult = StreamResolutionResult(
-            candidates = candidates.distinctBy { "${it.streamUrl}_${it.language}_${it.quality}" },
+            candidates = verifiedCandidates,
             diagnostics = diagnostics
         )
         if (finalResult.candidates.isNotEmpty()) {
@@ -1131,6 +1228,57 @@ class MediaCatalogRepository(
             streamCache[streamCacheKey] = CachedResolution(finalResult)
         }
         finalResult
+    }
+
+    /**
+     * Checks HTTP reachability on up to the top 8 unverified remote candidates concurrently
+     * so dead links or HTML error pages are demoted before presenting streams to the user.
+     */
+    private suspend fun probeTopCandidates(
+        candidates: List<StreamCandidate>,
+        maxToProbe: Int = 8
+    ): List<StreamCandidate> = coroutineScope {
+        val unverifiedIndices = candidates.indices
+            .filter { idx ->
+                val c = candidates[idx]
+                c.healthStatus == StreamHealthStatus.UNVERIFIED &&
+                    (c.streamUrl.startsWith("http://", true) || c.streamUrl.startsWith("https://", true))
+            }
+            .take(maxToProbe)
+            .toSet()
+
+        if (unverifiedIndices.isEmpty()) return@coroutineScope candidates
+
+        val probeResults = unverifiedIndices.map { idx ->
+            async {
+                val cand = candidates[idx]
+                val probed = withTimeoutOrNull(3_500L) {
+                    stremio.probeUrlHealth(cand.streamUrl, cand.headers, expectMedia = true)
+                }
+                idx to probed
+            }
+        }.awaitAll().toMap()
+
+        candidates.mapIndexed { idx, cand ->
+            if (idx !in unverifiedIndices) {
+                cand
+            } else {
+                val res = probeResults[idx]
+                if (res != null && res.first) {
+                    cand.copy(
+                        isHealthy = true,
+                        healthStatus = StreamHealthStatus.REACHABLE,
+                        latencyMs = res.second
+                    )
+                } else {
+                    cand.copy(
+                        isHealthy = false,
+                        healthStatus = StreamHealthStatus.FAILED,
+                        latencyMs = res?.second ?: 3_500L
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun resolveNuvioProviderScriptUrl(source: MediaSourceDoc): String? {
@@ -1208,7 +1356,7 @@ class MediaCatalogRepository(
         if (candidate.streamUrl.startsWith("file://") || candidate.streamUrl.startsWith("content://")) {
             return true to 5L
         }
-        return stremio.probeUrlHealth(candidate.streamUrl, candidate.headers)
+        return stremio.probeUrlHealth(candidate.streamUrl, candidate.headers, expectMedia = true)
     }
 
     internal fun buildStremioContentId(media: CanonicalMedia, episode: EpisodeItem?): String {
@@ -1224,13 +1372,6 @@ class MediaCatalogRepository(
     }
 
     private fun deduplicate(items: List<CanonicalMedia>): List<CanonicalMedia> {
-        val seen = linkedMapOf<String, CanonicalMedia>()
-        for (item in items) {
-            val normalizedKey = item.title.lowercase().replace(Regex("[^a-z0-9]"), "") + "_" + item.type.name
-            if (!seen.containsKey(normalizedKey)) {
-                seen[normalizedKey] = item
-            }
-        }
-        return seen.values.toList()
+        return CatalogMetadataMatcher.deduplicateAndSynchronize(items)
     }
 }

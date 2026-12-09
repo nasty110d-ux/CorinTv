@@ -6,6 +6,8 @@ import com.example.core.model.CanonicalMedia
 import com.example.core.model.EpisodeItem
 import com.example.core.model.MediaType
 import com.example.core.model.StreamCandidate
+import com.example.core.model.StreamHealthStatus
+import com.example.core.security.SafeUrlValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -295,7 +297,7 @@ class RealTimeProviderClient {
                     return json to respHeaders
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "MovieBox request failed on $candidateUrl: ${e.message}")
+                Log.w(TAG, "MovieBox request failed on ${SafeUrlValidator.redactUrlForLogging(candidateUrl)}: ${e.message}")
             }
         }
         return null
@@ -458,13 +460,13 @@ class RealTimeProviderClient {
 
         val detailData = detailRoot?.optJSONObject("data") ?: return@withContext emptyList()
         val subjectTargets = mutableListOf<Pair<String, String>>()
-        var originalLang = "Original"
+        var originalLang = "Unknown"
         val dubs = detailData.optJSONArray("dubs")
         if (dubs != null) {
             for (i in 0 until dubs.length()) {
                 val d = dubs.optJSONObject(i) ?: continue
                 val dId = d.optString("subjectId", "").trim()
-                val langName = d.optString("lanName", "Original").ifBlank { "Original" }
+                val langName = d.optString("lanName", "").trim().ifBlank { "Unknown" }
                 if (dId == subjectId) {
                     originalLang = langName
                 } else if (dId.isNotBlank()) {
@@ -489,9 +491,9 @@ class RealTimeProviderClient {
                             val s = streamsArr.optJSONObject(i) ?: continue
                             val streamUrl = s.optString("url", "").trim()
                             if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) continue
-                            val rawQual = s.optString("resolutions", s.optString("quality", "1080p")).trim()
+                            val rawQual = s.optString("resolutions", s.optString("quality", "")).trim()
                             val qualDigits = Regex("(\\d{3,4})").find(rawQual)?.groupValues?.getOrNull(1)
-                            val quality = if (qualDigits != null) "${qualDigits}p" else "1080p"
+                            val quality = if (qualDigits != null) "${qualDigits}p" else "Unknown"
                             val signCookie = s.optString("signCookie", "").trim()
                             val headers = mutableMapOf(
                                 "Referer" to "https://api3.aoneroom.com",
@@ -509,7 +511,8 @@ class RealTimeProviderClient {
                                     language = langLabel,
                                     headers = headers,
                                     latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(15L),
-                                    isHealthy = true
+                                    isHealthy = false,
+                                    healthStatus = StreamHealthStatus.UNVERIFIED
                                 )
                             )
                         }
@@ -522,7 +525,9 @@ class RealTimeProviderClient {
                                 val v = resList.optJSONObject(r) ?: continue
                                 val link = v.optString("resourceLink", "").trim()
                                 if (!link.startsWith("http://") && !link.startsWith("https://")) continue
-                                val resLabel = v.optString("resolution", "720").trim().removeSuffix("p") + "p"
+                                val rawRes = v.optString("resolution", "").trim()
+                                val resDigits = Regex("(\\d{3,4})").find(rawRes)?.groupValues?.getOrNull(1)
+                                val resLabel = if (resDigits != null) "${resDigits}p" else "Unknown"
                                 found.add(
                                     StreamCandidate(
                                         id = "mb_det_${targetSubId}_${r}_${link.hashCode()}",
@@ -536,7 +541,8 @@ class RealTimeProviderClient {
                                             "User-Agent" to MOVIEBOX_UA
                                         ),
                                         latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(15L),
-                                        isHealthy = true
+                                        isHealthy = false,
+                                        healthStatus = StreamHealthStatus.UNVERIFIED
                                     )
                                 )
                             }
@@ -634,7 +640,7 @@ class RealTimeProviderClient {
                 JSONObject(decrypted)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Castle GET failed for $url: ${e.message}")
+            Log.w(TAG, "Castle GET failed for ${SafeUrlValidator.redactUrlForLogging(url)}: ${e.message}")
             null
         }
     }
@@ -657,7 +663,7 @@ class RealTimeProviderClient {
                 JSONObject(decrypted)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Castle POST failed for $url: ${e.message}")
+            Log.w(TAG, "Castle POST failed for ${SafeUrlValidator.redactUrlForLogging(url)}: ${e.message}")
             null
         }
     }
@@ -852,10 +858,10 @@ class RealTimeProviderClient {
                     val v = videosArr.optJSONObject(i) ?: continue
                     val u = v.optString("url", defaultUrl).trim()
                     if (!u.startsWith("http://") && !u.startsWith("https://")) continue
-                    val rawQ = v.optString("resolutionDescription", v.optString("resolution", "1080p"))
+                    val rawQ = v.optString("resolutionDescription", v.optString("resolution", ""))
                         .replace(Regex("^(SD|HD|FHD)\\s+", RegexOption.IGNORE_CASE), "")
                         .trim()
-                        .ifBlank { "1080p" }
+                        .ifBlank { "Unknown" }
                     candidates.add(
                         StreamCandidate(
                             id = "castle_${currentMovieId}_${episodeId}_${langLabel}_$i",
@@ -866,7 +872,8 @@ class RealTimeProviderClient {
                             language = langLabel,
                             headers = playbackHeaders,
                             latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(18L),
-                            isHealthy = true
+                            isHealthy = false,
+                            healthStatus = StreamHealthStatus.UNVERIFIED
                         )
                     )
                 }
@@ -874,14 +881,15 @@ class RealTimeProviderClient {
                 candidates.add(
                     StreamCandidate(
                         id = "castle_${currentMovieId}_${episodeId}_$langLabel",
-                        title = "${media.title}${if (isSeries) " S${seNum}E$epNum" else ""} [$langLabel] • 1080p",
+                        title = "${media.title}${if (isSeries) " S${seNum}E$epNum" else ""} [$langLabel]",
                         streamUrl = defaultUrl,
                         sourceName = providerLabel,
-                        quality = "1080p",
+                        quality = "Unknown",
                         language = langLabel,
                         headers = playbackHeaders,
                         latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(18L),
-                        isHealthy = true
+                        isHealthy = false,
+                        healthStatus = StreamHealthStatus.UNVERIFIED
                     )
                 )
             }
@@ -894,7 +902,7 @@ class RealTimeProviderClient {
                 val track = tracksArr.optJSONObject(t) ?: continue
                 val hasIndiv = track.optBoolean("existIndividualVideo", false)
                 val langId = track.optString("languageId", "").trim()
-                val langName = track.optString("languageName", track.optString("abbreviate", "Original")).ifBlank { "Original" }
+                val langName = track.optString("languageName", track.optString("abbreviate", "")).trim().ifBlank { "Unknown" }
                 if (hasIndiv && langId.isNotBlank()) {
                     val body = JSONObject().apply {
                         put("mode", "1")
@@ -943,7 +951,7 @@ class RealTimeProviderClient {
                 put("packageName", CASTLE_PKG)
             }
             val resp = executeCastleDecryptedPost(getVideoUrl, sharedBody, securityKey)
-            parseVideoBlock(resp, "Original")
+            parseVideoBlock(resp, "Unknown")
         }
 
         val distinct = candidates.distinctBy { it.streamUrl }

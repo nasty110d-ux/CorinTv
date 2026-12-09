@@ -10,6 +10,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
 import com.example.core.model.StreamCandidate
+import com.example.core.model.StreamHealthStatus
+import com.example.core.security.SafeUrlValidator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,33 +32,36 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Sandboxed WebView JavaScript runner for Nuvio provider modules (`providers/<name>.js`).
- * - Strictly Play-policy compliant: uses Android's built-in WebView JavaScript interpreter
- *   with file/content/geo access disabled and zero native .dex/.jar/.so binary loading.
- * - Provides a CORS-free OkHttp `fetch()` bridge, native Android `crypto-js` (`MD5`, `HmacMD5`,
- *   `HmacSHA256`, `AES-CBC`, `WordArray`), 0ms TMDB metadata resolution, and `cheerio`/`axios` shims.
+ * Hardened WebView JavaScript runner for Nuvio provider modules (`providers/<name>.js`).
+ * - Blocks private, loopback, and link-local destinations across initial requests and redirects.
+ * - Enforces request timeouts, response-size limits, and per-call network fetch quotas.
+ * - Uses isolated per-call JS scopes (no shared mutable global arguments across concurrent calls).
  */
 class NuvioJsRunner(
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    private val allowLegacyHttpProvider: () -> Boolean = { false }
 ) {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .connectionPool(ConnectionPool(6, 2, TimeUnit.MINUTES))
-        .followRedirects(true)
-        .followSslRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scriptCache = ConcurrentHashMap<String, String>()
     private val streamCache = ConcurrentHashMap<String, List<StreamCandidate>>()
     private val pendingCalls = ConcurrentHashMap<String, CompletableDeferred<String>>()
+    private val callFetchCounts = ConcurrentHashMap<String, AtomicInteger>()
 
     @Volatile
     private var webView: WebView? = null
@@ -79,6 +84,10 @@ class NuvioJsRunner(
 
     companion object {
         private const val TAG = "NuvioJsRunner"
+        const val MAX_FETCHES_PER_CALL = 20
+        const val MAX_SCRIPT_BYTES = 2_000_000L
+        const val MAX_FETCH_BODY_BYTES = 1_500_000L
+        const val MAX_EXECUTION_TIMEOUT_MS = 10_000L
 
         fun resolveScriptUrl(manifestUrl: String, rawFilename: String): String {
             val cleanFile = rawFilename.trim()
@@ -166,10 +175,10 @@ class NuvioJsRunner(
                     detectedHeight >= 720 -> "720p"
                     detectedHeight >= 480 -> "480p"
                     detectedHeight > 0 -> "${detectedHeight}p"
-                    rawQuality.isNotBlank() -> rawQuality.take(12)
+                    rawQuality.isNotBlank() && !rawQuality.equals("auto", true) -> rawQuality.take(12)
                     directUrl.contains(".m3u8", true) -> "HLS"
                     directUrl.contains(".mpd", true) -> "DASH"
-                    else -> "HD"
+                    else -> "Unknown"
                 }
 
                 val headers = mutableMapOf<String, String>()
@@ -199,7 +208,7 @@ class NuvioJsRunner(
                     displayTitle.contains("japanese", true) || Regex("(?<![a-z])jpn(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(displayTitle) -> "Japanese"
                     displayTitle.contains("korean", true) || Regex("(?<![a-z])kor(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(displayTitle) -> "Korean"
                     displayTitle.contains("english", true) || Regex("(?<![a-z])eng(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(displayTitle) -> "English"
-                    else -> "Original"
+                    else -> "Unknown"
                 }
 
                 results.add(
@@ -213,7 +222,8 @@ class NuvioJsRunner(
                         subtitleUrl = subUrl,
                         headers = headers,
                         latencyMs = latencyMs,
-                        isHealthy = true
+                        isHealthy = false,
+                        healthStatus = StreamHealthStatus.UNVERIFIED
                     )
                 )
             }
@@ -234,9 +244,13 @@ class NuvioJsRunner(
         timeoutMs: Long = 7_000L
     ): List<StreamCandidate> {
         if (appContext == null) return emptyList()
-        if (!scriptUrl.startsWith("http://", true) && !scriptUrl.startsWith("https://", true)) {
+        val allowHttp = allowLegacyHttpProvider()
+        val scriptValidation = SafeUrlValidator.validateRemoteUrl(scriptUrl, allowCleartextHttp = allowHttp)
+        if (!scriptValidation.allowed) {
+            Log.w(TAG, "Blocked provider script URL: ${scriptValidation.reason}")
             return emptyList()
         }
+        val safeTimeoutMs = timeoutMs.coerceIn(1_500L, MAX_EXECUTION_TIMEOUT_MS)
         val cacheKey = "${scriptUrl}_${tmdbId}_${imdbId.orEmpty()}_${title}_${mediaType}_${season ?: 0}_${episode ?: 0}"
         streamCache[cacheKey]?.let { if (it.isNotEmpty()) return it }
 
@@ -247,6 +261,7 @@ class NuvioJsRunner(
         val callId = "call_${UUID.randomUUID().toString().replace("-", "")}"
         val deferred = CompletableDeferred<String>()
         pendingCalls[callId] = deferred
+        callFetchCounts[callId] = AtomicInteger(0)
 
         val codeB64 = Base64.encodeToString(jsCode.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val argsJson = JSONObject().apply {
@@ -271,9 +286,10 @@ class NuvioJsRunner(
         }
 
         val rawJson = try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: "[]"
+            withTimeoutOrNull(safeTimeoutMs) { deferred.await() } ?: "[]"
         } finally {
             pendingCalls.remove(callId)
+            callFetchCounts.remove(callId)
         }
         val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
         val parsed = parseNuvioStreamsJson(rawJson, providerName, latency)
@@ -286,34 +302,32 @@ class NuvioJsRunner(
 
     private suspend fun fetchScriptText(scriptUrl: String): String? = withContext(Dispatchers.IO) {
         scriptCache[scriptUrl]?.let { return@withContext it }
-        val fallbackUrl = if (scriptUrl.contains("phisher-nuvio-providers", ignoreCase = true)) {
-            scriptUrl.replace(
-                "https://raw.githubusercontent.com/phisher98/phisher-nuvio-providers/refs/heads/main/providers",
-                "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/refs/heads/main/providers",
-                ignoreCase = true
-            )
-        } else {
-            scriptUrl
+        val allowHttp = allowLegacyHttpProvider()
+        val validation = SafeUrlValidator.validateRemoteUrl(scriptUrl, allowCleartextHttp = allowHttp)
+        if (!validation.allowed) {
+            Log.w(TAG, "Blocked script fetch: ${validation.reason}")
+            return@withContext null
         }
-        val candidates = listOf(fallbackUrl, scriptUrl).distinct()
-        for (urlToTry in candidates) {
-            try {
-                val req = Request.Builder()
-                    .url(urlToTry)
-                    .header("User-Agent", "CorinTv/1.0 (Android)")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val text = resp.body?.string() ?: return@use
-                    if (text.isNotBlank() && text.length <= 2_500_000) {
-                        if (scriptCache.size > 24) scriptCache.clear()
-                        scriptCache[scriptUrl] = text
-                        return@withContext text
-                    }
+        try {
+            val req = Request.Builder()
+                .url(validation.normalizedUrl)
+                .header("User-Agent", "CorinTv/1.0 (Android)")
+                .build()
+            SafeUrlValidator.executeWithValidatedRedirects(
+                client = httpClient,
+                initialRequest = req,
+                allowCleartextHttp = allowHttp
+            ).use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val text = SafeUrlValidator.readBoundedBodyString(resp.body, MAX_SCRIPT_BYTES)
+                if (text.isNotBlank()) {
+                    if (scriptCache.size > 24) scriptCache.clear()
+                    scriptCache[scriptUrl] = text
+                    return@withContext text
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed fetching Nuvio script $urlToTry: ${e.message}")
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed fetching Nuvio script ${SafeUrlValidator.redactUrlForLogging(scriptUrl)}: ${e.message}")
         }
         null
     }
@@ -370,13 +384,14 @@ class NuvioJsRunner(
         }
 
         @JavascriptInterface
-        fun httpFetch(reqId: String, url: String, method: String, headersJson: String, body: String) {
+        fun httpFetch(callId: String, reqId: String, url: String, method: String, headersJson: String, body: String) {
             bridgeScope.launch {
-                val responsePayload = executeHttpFetch(url, method, headersJson, body)
+                val responsePayload = executeHttpFetch(callId, url, method, headersJson, body)
                 val b64 = Base64.encodeToString(responsePayload.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
                 mainHandler.post {
                     try {
-                        webView?.evaluateJavascript("window.__corinResolveFetch('$reqId', '$b64');", null)
+                        val safeReqId = reqId.replace(Regex("[^a-zA-Z0-9_]"), "")
+                        webView?.evaluateJavascript("window.__corinResolveFetch('$safeReqId', '$b64');", null)
                     } catch (_: Exception) {
                     }
                 }
@@ -442,21 +457,33 @@ class NuvioJsRunner(
         }
     }
 
-    private fun executeHttpFetch(
+    internal fun executeHttpFetch(
+        callId: String,
         url: String,
         method: String,
         headersJson: String,
         body: String
     ): String {
         val out = JSONObject()
-        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
+        val counter = callFetchCounts[callId]
+        if (callId.isBlank() || (counter != null && counter.incrementAndGet() > MAX_FETCHES_PER_CALL)) {
             out.put("ok", false)
-            out.put("status", 400)
+            out.put("status", 429)
+            out.put("error", "Per-provider fetch quota exceeded")
+            out.put("body", "")
+            return out.toString()
+        }
+        val allowHttp = allowLegacyHttpProvider()
+        val validation = SafeUrlValidator.validateRemoteUrl(url, allowCleartextHttp = allowHttp)
+        if (!validation.allowed) {
+            out.put("ok", false)
+            out.put("status", 403)
+            out.put("error", validation.reason ?: "Blocked URL")
             out.put("body", "")
             return out.toString()
         }
         return try {
-            val reqBuilder = Request.Builder().url(url)
+            val reqBuilder = Request.Builder().url(validation.normalizedUrl)
             var hasUa = false
             var contentType = "application/json"
             val hdrObj = runCatching { JSONObject(headersJson) }.getOrNull()
@@ -478,14 +505,18 @@ class NuvioJsRunner(
             }
             val verb = method.uppercase().ifBlank { "GET" }
             if (verb == "POST" || verb == "PUT" || verb == "PATCH") {
-                reqBuilder.method(verb, body.toRequestBody(contentType.toMediaTypeOrNull()))
+                reqBuilder.method(verb, body.take(256_000).toRequestBody(contentType.toMediaTypeOrNull()))
             } else if (verb == "HEAD") {
                 reqBuilder.head()
             } else {
                 reqBuilder.get()
             }
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty().take(1_500_000)
+            SafeUrlValidator.executeWithValidatedRedirects(
+                client = httpClient,
+                initialRequest = reqBuilder.build(),
+                allowCleartextHttp = allowHttp
+            ).use { resp ->
+                val respBody = SafeUrlValidator.readBoundedBodyString(resp.body, MAX_FETCH_BODY_BYTES)
                 val respHeaders = JSONObject()
                 resp.headers.names().forEach { name ->
                     respHeaders.put(name.lowercase(), resp.headers[name].orEmpty())
@@ -512,7 +543,6 @@ private const val BOOTSTRAP_HTML = """<!DOCTYPE html>
 (function() {
   var pendingFetches = {};
   var fetchSeq = 1;
-  window.__corinCurrentArgs = null;
 
   function bytesToB64(bytes) {
     var bin = '';
@@ -600,40 +630,29 @@ private const val BOOTSTRAP_HTML = """<!DOCTYPE html>
     }
   };
 
-  window.fetch = function(url, opts) {
-    var uStr = String(url || '');
-    var cur = window.__corinCurrentArgs;
-    // Instant 0ms TMDB detail bridge so Nuvio providers never fail when TMDB is blocked or given a non-numeric ID
-    if (cur && cur.title && uStr.indexOf('api.themoviedb.org/3/') >= 0 && (uStr.indexOf('/movie/') >= 0 || uStr.indexOf('/tv/') >= 0)) {
-      var yr = (cur.year && String(cur.year).length >= 4) ? String(cur.year).substring(0, 4) : '2024';
-      var tmdbPayload = JSON.stringify({
-        id: cur.tmdbId || 1,
-        title: cur.title,
-        original_title: cur.title,
-        name: cur.title,
-        original_name: cur.title,
-        release_date: yr + '-01-01',
-        first_air_date: yr + '-01-01',
-        external_ids: { imdb_id: cur.imdbId || '' }
-      });
-      return Promise.resolve(makeFakeResponse(200, uStr, tmdbPayload, { 'content-type': 'application/json' }));
-    }
-    return new Promise(function(resolve, reject) {
-      var reqId = 'f_' + (fetchSeq++);
-      pendingFetches[reqId] = { resolve: resolve, reject: reject };
-      var o = opts || {};
-      var method = (o.method || 'GET').toUpperCase();
-      var hdrs = {};
-      if (o.headers) {
-        if (typeof o.headers.forEach === 'function') {
-          o.headers.forEach(function(v, k) { hdrs[k] = String(v); });
-        } else {
-          Object.keys(o.headers).forEach(function(k) { hdrs[k] = String(o.headers[k]); });
+  function makeScopedFetch(callId) {
+    return function(url, opts) {
+      var uStr = String(url || '');
+      return new Promise(function(resolve, reject) {
+        var reqId = 'f_' + (fetchSeq++);
+        pendingFetches[reqId] = { resolve: resolve, reject: reject };
+        var o = opts || {};
+        var method = (o.method || 'GET').toUpperCase();
+        var hdrs = {};
+        if (o.headers) {
+          if (typeof o.headers.forEach === 'function') {
+            o.headers.forEach(function(v, k) { hdrs[k] = String(v); });
+          } else {
+            Object.keys(o.headers).forEach(function(k) { hdrs[k] = String(o.headers[k]); });
+          }
         }
-      }
-      var body = o.body != null ? (typeof o.body === 'string' ? o.body : JSON.stringify(o.body)) : '';
-      CorinBridge.httpFetch(reqId, uStr, method, JSON.stringify(hdrs), body);
-    });
+        var body = o.body != null ? (typeof o.body === 'string' ? o.body : JSON.stringify(o.body)) : '';
+        CorinBridge.httpFetch(String(callId || ''), reqId, uStr, method, JSON.stringify(hdrs), body);
+      });
+    };
+  }
+  window.fetch = function() {
+    return Promise.reject(new Error('Global fetch disabled; use scoped provider fetch'));
   };
 
   function makeCheerioShim() {
@@ -701,8 +720,9 @@ private const val BOOTSTRAP_HTML = """<!DOCTYPE html>
     };
   }
 
-  function makeAxiosShim(defaults) {
+  function makeAxiosShim(defaults, fetchFn) {
     var base = defaults || {};
+    var activeFetch = fetchFn || window.fetch;
     function req(cfg) {
       var c = typeof cfg === 'string' ? { url: cfg } : (cfg || {});
       var fullUrl = (base.baseURL && !/^https?:\/\//i.test(c.url || '')) ? (base.baseURL.replace(/\/$/, '') + '/' + String(c.url || '').replace(/^\//, '')) : (c.url || '');
@@ -711,7 +731,7 @@ private const val BOOTSTRAP_HTML = """<!DOCTYPE html>
         if (qs) fullUrl += (fullUrl.indexOf('?') >= 0 ? '&' : '?') + qs;
       }
       var hdrs = Object.assign({}, base.headers || {}, c.headers || {});
-      return window.fetch(fullUrl, { method: c.method || 'GET', headers: hdrs, body: c.data }).then(function(res) {
+      return activeFetch(fullUrl, { method: c.method || 'GET', headers: hdrs, body: c.data }).then(function(res) {
         return res.text().then(function(txt) {
           var parsed = txt;
           try { parsed = JSON.parse(txt); } catch (_) {}
@@ -721,7 +741,7 @@ private const val BOOTSTRAP_HTML = """<!DOCTYPE html>
     }
     req.get = function(u, c) { return req(Object.assign({}, c || {}, { url: u, method: 'GET' })); };
     req.post = function(u, d, c) { return req(Object.assign({}, c || {}, { url: u, data: d, method: 'POST' })); };
-    req.create = function(d) { return makeAxiosShim(d); };
+    req.create = function(d) { return makeAxiosShim(d, activeFetch); };
     req.default = req;
     return req;
   }
@@ -863,31 +883,34 @@ private const val BOOTSTRAP_HTML = """<!DOCTYPE html>
   cryptoShim.default = cryptoShim;
 
   var cheerioShim = makeCheerioShim();
-  var axiosShim = makeAxiosShim({});
 
-  function corinRequire(modName) {
-    var n = String(modName || '').toLowerCase();
-    if (n.indexOf('cheerio') >= 0) return cheerioShim;
-    if (n.indexOf('axios') >= 0) return axiosShim;
-    if (n.indexOf('fetch') >= 0) return window.fetch;
-    if (n.indexOf('crypto') >= 0) return cryptoShim;
-    if (n === 'buffer') return { Buffer: window.Buffer };
-    if (n === 'url') return { URL: URL, URLSearchParams: URLSearchParams };
-    if (n === 'querystring') return {
-      stringify: function(o) { return new URLSearchParams(o || {}).toString(); },
-      parse: function(s) { var r = {}; new URLSearchParams(s || '').forEach(function(v, k) { r[k] = v; }); return r; }
+  function makeScopedRequire(scopedFetch, scopedAxios) {
+    return function corinRequire(modName) {
+      var n = String(modName || '').toLowerCase();
+      if (n.indexOf('cheerio') >= 0) return cheerioShim;
+      if (n.indexOf('axios') >= 0) return scopedAxios;
+      if (n.indexOf('fetch') >= 0) return scopedFetch;
+      if (n.indexOf('crypto') >= 0) return cryptoShim;
+      if (n === 'buffer') return { Buffer: window.Buffer };
+      if (n === 'url') return { URL: URL, URLSearchParams: URLSearchParams };
+      if (n === 'querystring') return {
+        stringify: function(o) { return new URLSearchParams(o || {}).toString(); },
+        parse: function(s) { var r = {}; new URLSearchParams(s || '').forEach(function(v, k) { r[k] = v; }); return r; }
+      };
+      return {};
     };
-    return {};
   }
 
   window.__corinRunNuvio = function(codeB64, args) {
     var callId = args.callId;
-    window.__corinCurrentArgs = args;
+    var scopedFetch = makeScopedFetch(callId);
+    var scopedAxios = makeAxiosShim({}, scopedFetch);
+    var scopedRequire = makeScopedRequire(scopedFetch, scopedAxios);
     try {
       var code = decodeB64Utf8(codeB64);
       var mod = { exports: {} };
       var runner = new Function('module', 'exports', 'require', 'fetch', 'Buffer', code + '\n;return { mod: module.exports, fn: (typeof getStreams === "function" ? getStreams : null) };');
-      var res = runner(mod, mod.exports, corinRequire, window.fetch, window.Buffer);
+      var res = runner(mod, mod.exports, scopedRequire, scopedFetch, window.Buffer);
       var getStreamsFn = (res.mod && typeof res.mod.getStreams === 'function' && res.mod.getStreams)
         || (res.mod && res.mod.default && typeof res.mod.default.getStreams === 'function' && res.mod.default.getStreams)
         || (typeof res.mod === 'function' && res.mod)
@@ -896,7 +919,11 @@ private const val BOOTSTRAP_HTML = """<!DOCTYPE html>
         CorinBridge.onResult(callId, '[]');
         return;
       }
-      var primaryId = String(args.tmdbId || args.imdbId || args.title || '');
+      var primaryId = String(args.tmdbId || args.imdbId || '');
+      if (!primaryId) {
+        CorinBridge.onResult(callId, '[]');
+        return;
+      }
       var extraMeta = { imdbId: args.imdbId, title: args.title, year: args.year, tmdbId: args.tmdbId, type: args.mediaType, season: args.season, episode: args.episode };
       Promise.resolve(getStreamsFn(primaryId, String(args.mediaType), args.season, args.episode, extraMeta))
         .catch(function() { return []; })

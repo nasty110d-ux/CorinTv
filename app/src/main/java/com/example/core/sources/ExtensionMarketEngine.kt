@@ -3,6 +3,7 @@ package com.example.core.sources
 import android.util.Log
 import com.example.core.model.MediaSourceDoc
 import com.example.core.model.SourceType
+import com.example.core.security.SafeUrlValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -119,8 +120,8 @@ class ExtensionMarketEngine {
                 slug.contains("vidfast") -> "vidfast.js"
                 slug.contains("torrentio") -> "torrentio.js"
                 slug.contains("streamplay") || slug.contains("sorastream") || slug.contains("codestream") || slug.contains("cinestream") || slug.contains("vidsrc") || slug.contains("superstream") -> "vidsrc.js"
-                else -> "vidsrc.js"
-            }
+                else -> null
+            } ?: return null
             return "$NUVIO_RAW_PROVIDERS_BASE/$matchedFile"
         }
 
@@ -438,9 +439,15 @@ class ExtensionMarketEngine {
                             sourceType = SourceType.REPO_PREVIEW,
                             languageCode = lang,
                             iconUrl = icon,
-                            description = desc,
+                            description = desc.ifBlank {
+                                if (bridgedScript.isNotBlank()) {
+                                    "JS-compatible stream bridge available."
+                                } else {
+                                    "CloudStream binary plugin (.cs3) — catalog entry only; binary plugins are not executed."
+                                }
+                            },
                             categories = categories,
-                            statusLabel = statusLabel,
+                            statusLabel = if (bridgedScript.isBlank() && statusInt == 1) "Catalog Only" else statusLabel,
                             version = "$versionNum",
                             ratingScore = (if (statusInt == 1) 420 else 180) + minOf(versionNum * 6, 180),
                             updatedLabel = "v$versionNum",
@@ -783,7 +790,7 @@ class ExtensionMarketEngine {
                 if (!resp.isSuccessful) null else resp.body?.string()
             }
         } catch (e: Exception) {
-            Log.w("ExtensionMarketEngine", "Fetch failed for $url: ${e.message}")
+            Log.w("ExtensionMarketEngine", "Fetch failed for ${SafeUrlValidator.redactUrlForLogging(url)}: ${e.message}")
             null
         }
     }

@@ -2,18 +2,22 @@ package com.example.core.sources
 
 import android.util.Log
 import com.example.core.model.IptvChannel
+import com.example.core.security.SafeUrlValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-class IptvM3uParser {
+class IptvM3uParser(
+    private val allowLegacyHttpProvider: () -> Boolean = { false }
+) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(18, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     /**
@@ -65,18 +69,30 @@ class IptvM3uParser {
 
     suspend fun fetchAndParsePlaylist(playlistUrl: String, playlistName: String): List<IptvChannel> =
         withContext(Dispatchers.IO) {
+            val cleanUrl = playlistUrl.trim()
+            val allowHttp = allowLegacyHttpProvider()
+            val validation = SafeUrlValidator.validateRemoteUrl(cleanUrl, allowCleartextHttp = allowHttp)
+            if (!validation.allowed) {
+                Log.w("IptvM3uParser", "Blocked M3U URL ${SafeUrlValidator.redactUrlForLogging(cleanUrl)}: ${validation.reason}")
+                return@withContext emptyList()
+            }
             try {
                 val request = Request.Builder()
-                    .url(playlistUrl.trim())
+                    .url(cleanUrl)
                     .header("User-Agent", "CorinTv/1.0 (Android IPTV)")
                     .build()
-                client.newCall(request).execute().use { response ->
+                SafeUrlValidator.executeWithValidatedRedirects(
+                    client = client,
+                    initialRequest = request,
+                    allowCleartextHttp = allowHttp
+                ).use { response ->
                     if (!response.isSuccessful) return@withContext emptyList()
-                    val body = response.body?.string() ?: return@withContext emptyList()
+                    val body = SafeUrlValidator.readBoundedText(response.body, maxBytes = 6L * 1024L * 1024L)
+                    if (body.isBlank()) return@withContext emptyList()
                     parseM3uContent(body, playlistName)
                 }
             } catch (e: Exception) {
-                Log.w("IptvM3uParser", "Failed to fetch M3U $playlistUrl: ${e.message}")
+                Log.w("IptvM3uParser", "Failed to fetch M3U ${SafeUrlValidator.redactUrlForLogging(cleanUrl)}: ${e.message}")
                 emptyList()
             }
         }

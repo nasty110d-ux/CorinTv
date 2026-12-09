@@ -238,13 +238,14 @@ class LocalGuestStore(
         require(cleanName.isNotEmpty()) { "Profile name is required" }
         val id = sanitizeId("profile_${cleanName.lowercase()}_${System.currentTimeMillis() % 10000}")
         val now = System.currentTimeMillis()
+        val hashedPin = com.example.core.security.ProfilePinHasher.hashPin(pinCode)
         dao.upsertProfile(
             LocalProfileEntity(
                 id = id,
                 name = cleanName,
                 avatarKey = avatarKey.take(40).ifBlank { "coral_cinema" },
                 kidsMode = kidsMode,
-                pinCode = pinCode?.trim()?.filter { it.isDigit() }?.take(4)?.takeIf { it.isNotEmpty() },
+                pinCode = hashedPin,
                 preferredAudioLang = "hi",
                 preferredSubLang = "en",
                 autoDeleteHours = autoDeleteHours.coerceIn(0L, 720L),

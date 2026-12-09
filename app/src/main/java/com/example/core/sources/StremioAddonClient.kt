@@ -7,6 +7,8 @@ import com.example.core.model.EpisodeItem
 import com.example.core.model.ExternalSubtitleTrack
 import com.example.core.model.MediaType
 import com.example.core.model.StreamCandidate
+import com.example.core.model.StreamHealthStatus
+import com.example.core.security.SafeUrlValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -33,13 +35,15 @@ data class StremioManifestInfo(
  * Supports catalog, meta, stream (with behaviorHints.proxyHeaders), and subtitle add-ons
  * including percent-encoded configuration paths (e.g. /%7B%22auth_token%22:...%7D/manifest.json).
  */
-class StremioAddonClient {
+class StremioAddonClient(
+    private val allowLegacyHttpProvider: () -> Boolean = { false }
+) {
 
     private val sandboxedHttp = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     companion object {
@@ -57,7 +61,9 @@ class StremioAddonClient {
                 }
                 val start = System.currentTimeMillis()
                 val json = getJson(normalized)
-                    ?: return@withContext Result.failure(IllegalStateException("Unable to fetch JSON manifest from $normalized"))
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("Unable to fetch JSON manifest from ${SafeUrlValidator.redactUrlForLogging(normalized)}")
+                    )
                 val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
 
                 // Check for CloudStream repo.json (pluginLists) or Nuvio provider manifests (scrapers / providers / plugins)
@@ -396,7 +402,7 @@ class StremioAddonClient {
                 hasExplicitHeight && detectedHeight > 0 -> "${detectedHeight}p"
                 directUrl.contains(".m3u8", true) || Regex("(?<![a-z0-9])hls(?![a-z0-9])", RegexOption.IGNORE_CASE).containsMatchIn(displayTitle) -> "HLS"
                 directUrl.contains(".mpd", true) || Regex("(?<![a-z0-9])dash(?![a-z0-9])", RegexOption.IGNORE_CASE).containsMatchIn(displayTitle) -> "DASH"
-                else -> "HD"
+                else -> "Unknown"
             }
 
             val headers = mutableMapOf<String, String>()
@@ -430,7 +436,7 @@ class StremioAddonClient {
                 displayTitle.contains("korean", true) || Regex("(?<![a-z])kor(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(displayTitle) -> "Korean"
                 displayTitle.contains("spanish", true) || displayTitle.contains("latino", true) -> "Spanish"
                 displayTitle.contains("english", true) || Regex("(?<![a-z])eng(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(displayTitle) -> "English"
-                else -> "Original"
+                else -> "Unknown"
             }
 
             results.add(
@@ -444,7 +450,8 @@ class StremioAddonClient {
                     subtitleUrl = inlineSubUrl,
                     headers = headers,
                     latencyMs = latencyMs,
-                    isHealthy = true
+                    isHealthy = false,
+                    healthStatus = StreamHealthStatus.UNVERIFIED
                 )
             )
         }
@@ -512,16 +519,22 @@ class StremioAddonClient {
 
     suspend fun probeUrlHealth(
         url: String,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        expectMedia: Boolean = false
     ): Pair<Boolean, Long> = withContext(Dispatchers.IO) {
         val sanitized = SmartLinkClassifier.sanitizeUrl(url)
         val start = System.currentTimeMillis()
+        val allowHttp = allowLegacyHttpProvider()
+        val validation = SafeUrlValidator.validateRemoteUrl(sanitized, allowCleartextHttp = allowHttp)
+        if (!validation.allowed) {
+            return@withContext false to (System.currentTimeMillis() - start).coerceAtLeast(1L)
+        }
         try {
             val customUa = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
             val reqBuilder = Request.Builder()
                 .url(sanitized)
                 .get()
-                .header("Accept", "application/json, */*")
+                .header("Accept", if (expectMedia) "*/*" else "application/json, */*")
                 .header("Range", "bytes=0-1023")
                 .header("User-Agent", customUa?.ifBlank { null } ?: "CorinTv/1.0 (Android)")
             headers.forEach { (k, v) ->
@@ -529,9 +542,14 @@ class StremioAddonClient {
                     reqBuilder.header(k, v)
                 }
             }
-            sandboxedHttp.newCall(reqBuilder.build()).execute().use { resp ->
-                // 200, 206 Partial Content, 3xx redirect, or 416 Range Not Satisfiable (tiny file exists) all confirm reachability
-                val ok = resp.code in 200..399 || resp.code == 416
+            SafeUrlValidator.executeWithValidatedRedirects(
+                client = sandboxedHttp,
+                initialRequest = reqBuilder.build(),
+                allowCleartextHttp = allowHttp
+            ).use { resp ->
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val isHtmlErrorPage = expectMedia && (contentType.contains("text/html") || contentType.contains("application/xhtml"))
+                val ok = !isHtmlErrorPage && (resp.code in 200..299 || resp.code == 416)
                 ok to (System.currentTimeMillis() - start).coerceAtLeast(1L)
             }
         } catch (_: Exception) {
@@ -625,19 +643,30 @@ class StremioAddonClient {
     }
 
     private fun getJson(url: String): JSONObject? {
+        val allowHttp = allowLegacyHttpProvider()
+        val validation = SafeUrlValidator.validateRemoteUrl(url, allowCleartextHttp = allowHttp)
+        if (!validation.allowed) {
+            Log.w("StremioAddonClient", "Blocked URL ${SafeUrlValidator.redactUrlForLogging(url)}: ${validation.reason}")
+            return null
+        }
         return try {
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
                 .header("User-Agent", "CorinTv/1.0 (Android)")
                 .build()
-            sandboxedHttp.newCall(req).execute().use { resp ->
+            SafeUrlValidator.executeWithValidatedRedirects(
+                client = sandboxedHttp,
+                initialRequest = req,
+                allowCleartextHttp = allowHttp
+            ).use { resp ->
                 if (!resp.isSuccessful) return null
-                val body = resp.body?.string() ?: return null
+                val body = SafeUrlValidator.readBoundedText(resp.body, maxBytes = 4L * 1024L * 1024L)
+                if (body.isBlank()) return null
                 JSONObject(body)
             }
         } catch (e: Exception) {
-            Log.w("StremioAddonClient", "Request failed for $url: ${e.message}")
+            Log.w("StremioAddonClient", "Request failed for ${SafeUrlValidator.redactUrlForLogging(url)}: ${e.message}")
             null
         }
     }

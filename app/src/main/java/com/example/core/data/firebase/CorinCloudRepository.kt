@@ -280,19 +280,18 @@ class CorinCloudRepository(
             val docId = sanitizeDocId("profile_${cleanName.lowercase()}_${System.currentTimeMillis() % 10000}")
             val docRef = db.collection("users").document(uid).collection("profiles").document(docId)
             docPath = docRef.path
-            val cleanPin = pinCode?.trim()?.filter { it.isDigit() }?.take(4)?.takeIf { it.isNotEmpty() }
-            val payload = mapOf<String, Any?>(
+            // Keep profile PIN hashes strictly on-device; never upload PINs to Firebase
+            val payload = mapOf<String, Any>(
                 "userId" to uid,
                 "name" to cleanName,
                 "avatarKey" to avatarKey.take(40).ifBlank { "coral_cinema" },
                 "kidsMode" to kidsMode,
-                "pinCode" to cleanPin,
                 "preferredAudioLang" to "hi",
                 "preferredSubLang" to "en",
                 "autoDeleteHours" to autoDeleteHours.coerceIn(0L, 720L),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
-            ).filterValues { it != null } as Map<String, Any>
+            )
             docRef.set(payload).await()
             Result.success(docId)
         } catch (e: CancellationException) {
@@ -441,6 +440,8 @@ class CorinCloudRepository(
             val safeDur = durationMs.coerceIn(0L, 86400000L)
             val completed = safeDur > 0L && (safePos.toDouble() / safeDur.toDouble()) >= 0.88
             val existingSnap = docRef.get().await()
+            // Never sync private or tokenized stream URLs to Firebase; store mediaId + episode + safe sourceLabel only
+            val safeCloudStreamUrl = ""
             if (existingSnap.exists()) {
                 docRef.update(
                     mapOf(
@@ -452,7 +453,7 @@ class CorinCloudRepository(
                         "episodeNumber" to episodeNumber.coerceIn(0, 10000).toLong(),
                         "positionMs" to safePos,
                         "durationMs" to safeDur,
-                        "streamUrl" to streamUrl.take(2000),
+                        "streamUrl" to safeCloudStreamUrl,
                         "sourceLabel" to sourceLabel.take(120),
                         "completed" to completed,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -472,7 +473,7 @@ class CorinCloudRepository(
                     "episodeNumber" to episodeNumber.coerceIn(0, 10000).toLong(),
                     "positionMs" to safePos,
                     "durationMs" to safeDur,
-                    "streamUrl" to streamUrl.take(2000),
+                    "streamUrl" to safeCloudStreamUrl,
                     "sourceLabel" to sourceLabel.take(120),
                     "completed" to completed,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -513,11 +514,11 @@ class CorinCloudRepository(
         priority: Int
     ): Result<Unit> {
         val cleanName = name.trim().take(120)
-        val cleanUrl = url.trim().take(2000)
+        val cloudSafeUrl = com.example.core.security.SafeUrlValidator.stripCredentialsForCloudSync(url).take(2000)
         val docId = sanitizeDocId("src_${cleanName.lowercase()}_${System.currentTimeMillis() % 100000}")
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sources/$docId"
         return try {
-            require(cleanName.isNotEmpty() && cleanUrl.isNotEmpty()) { "Source name and URL are required" }
+            require(cleanName.isNotEmpty() && cloudSafeUrl.isNotEmpty()) { "Source name and URL are required" }
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid).collection("sources").document(docId)
             docPath = docRef.path
@@ -525,7 +526,7 @@ class CorinCloudRepository(
                 "userId" to uid,
                 "name" to cleanName,
                 "sourceType" to sourceType.name,
-                "url" to cleanUrl,
+                "url" to cloudSafeUrl,
                 "description" to description.trim().take(300),
                 "enabled" to true,
                 "priority" to priority.coerceIn(0, 100).toLong(),

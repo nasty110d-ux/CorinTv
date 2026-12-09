@@ -1,0 +1,324 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Isolated viewer profile with playback preferences, Kids Mode PIN lock, and auto-delete timer settings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Profile display name (1 to 30 characters)."
+        },
+        "avatarKey": {
+          "type": "string",
+          "description": "Visual avatar preset key."
+        },
+        "kidsMode": {
+          "type": "boolean",
+          "description": "Whether Kids Mode filtering is enabled."
+        },
+        "pinCode": {
+          "type": "string",
+          "description": "Optional 4-digit PIN lock for profile switching."
+        },
+        "preferredAudioLang": {
+          "type": "string",
+          "description": "Default preferred audio track language code."
+        },
+        "preferredSubLang": {
+          "type": "string",
+          "description": "Default preferred subtitle language code."
+        },
+        "autoDeleteHours": {
+          "type": "integer",
+          "description": "Hours after completion before downloaded episodes auto-delete (0 disables)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "avatarKey",
+        "kidsMode",
+        "preferredAudioLang",
+        "preferredSubLang",
+        "autoDeleteHours",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "Saved media entry with AniList/MAL/Trakt-style tracking status and episode counts.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "profileId": {
+          "type": "string",
+          "description": "Active viewer profile identifier."
+        },
+        "mediaId": {
+          "type": "string",
+          "description": "Canonical deduplicated media identifier."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["MOVIE", "SERIES", "ANIME", "DRAMA", "LIVETV", "LOCAL"],
+          "description": "Media category type."
+        },
+        "title": {
+          "type": "string",
+          "description": "Canonical title."
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "Poster artwork URL."
+        },
+        "backdropUrl": {
+          "type": "string",
+          "description": "Backdrop artwork URL."
+        },
+        "year": {
+          "type": "string",
+          "description": "Release year string."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Normalized 0..10 rating."
+        },
+        "trackingStatus": {
+          "type": "string",
+          "enum": ["PLANNING", "WATCHING", "COMPLETED", "ON_HOLD", "DROPPED"],
+          "description": "Watch/tracking list status."
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "Whether pinned as a favorite."
+        },
+        "episodesWatched": {
+          "type": "integer",
+          "description": "Number of episodes completed."
+        },
+        "totalEpisodes": {
+          "type": "integer",
+          "description": "Total known episodes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "profileId",
+        "mediaId",
+        "mediaType",
+        "title",
+        "posterUrl",
+        "backdropUrl",
+        "year",
+        "rating",
+        "trackingStatus",
+        "favorite",
+        "episodesWatched",
+        "totalEpisodes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchProgress": {
+      "title": "WatchProgress",
+      "description": "Millisecond-accurate resume state powering the universal Continue Watching rail.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "profileId": {
+          "type": "string",
+          "description": "Active viewer profile identifier."
+        },
+        "mediaId": {
+          "type": "string",
+          "description": "Canonical media identifier."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["MOVIE", "SERIES", "ANIME", "DRAMA", "LIVETV", "LOCAL"],
+          "description": "Media category type."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title."
+        },
+        "episodeTitle": {
+          "type": "string",
+          "description": "Current episode or channel subtitle."
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "Poster artwork URL."
+        },
+        "backdropUrl": {
+          "type": "string",
+          "description": "Backdrop artwork URL."
+        },
+        "seasonNumber": {
+          "type": "integer",
+          "description": "Current season number."
+        },
+        "episodeNumber": {
+          "type": "integer",
+          "description": "Current episode number."
+        },
+        "positionMs": {
+          "type": "integer",
+          "description": "Playback position in milliseconds."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Total stream duration in milliseconds."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "Last played stream URL for instant resume."
+        },
+        "sourceLabel": {
+          "type": "string",
+          "description": "Label of the resolved source connector."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether playback passed completion threshold."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "profileId",
+        "mediaId",
+        "mediaType",
+        "title",
+        "episodeTitle",
+        "posterUrl",
+        "backdropUrl",
+        "seasonNumber",
+        "episodeNumber",
+        "positionMs",
+        "durationMs",
+        "streamUrl",
+        "sourceLabel",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MediaSourceConfig": {
+      "title": "MediaSourceConfig",
+      "description": "User-connected external source (Stremio HTTP+JSON add-on, IPTV M3U playlist, Jellyfin server, or direct stream).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-friendly source name."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["STREMIO_ADDON", "IPTV_M3U", "JELLYFIN", "DIRECT_STREAM"],
+          "description": "Detected connector protocol type."
+        },
+        "url": {
+          "type": "string",
+          "description": "HTTPS endpoint or manifest URL."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short summary of capabilities or catalogs."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this connector participates in resolution."
+        },
+        "priority": {
+          "type": "integer",
+          "description": "Ordering weight for stream selection."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "sourceType",
+        "url",
+        "description",
+        "enabled",
+        "priority",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user viewer profiles with isolated preferences and Kids Mode PIN locks."
+    },
+    "/users/{userId}/watchlist/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchlistItem" },
+      "description": "Per-user saved watchlist and anime/series tracking items."
+    },
+    "/users/{userId}/progress/{progressId}": {
+      "schema": { "$ref": "#/entities/WatchProgress" },
+      "description": "Per-user Continue Watching timestamps across movies, episodes, and live channels."
+    },
+    "/users/{userId}/sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/MediaSourceConfig" },
+      "description": "Per-user connected Stremio HTTP+JSON add-ons, IPTV M3U playlists, Jellyfin servers, and direct streams."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "CorinTv",
+  "description": "Unified Android media hub and streaming app combining catalog-first discovery, Media3 cinema playback, Stremio JSON add-ons, IPTV Live TV, local media, smart offline downloads, and cloud-synced profiles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">CorinTv</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_discover">Discover</string>
+    <string name="nav_livetv">Live TV</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_hub">Hub</string>
+    <string name="auth_tagline">Cinema, Anime, Live TV &amp; Personal Sources — Unified.</string>
+    <string name="auth_subtitle">Sign in with Google to sync your profiles, watchlists, Continue Watching progress, and connected sources across devices.</string>
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="action_play">Play Now</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_watchlist">Watchlist</string>
+    <string name="action_download">Download</string>
+    <string name="action_add_source">Add Source</string>
+    <string name="action_pick_local">Play Local Video</string>
+    <string name="action_skip_intro">Skip Intro</string>
+    <string name="action_sign_out">Sign Out</string>
+</resources>

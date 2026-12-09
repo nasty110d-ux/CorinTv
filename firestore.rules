@@ -1,0 +1,246 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidMediaType(value) {
+      return value is string && value in ['MOVIE', 'SERIES', 'ANIME', 'DRAMA', 'LIVETV', 'LOCAL'];
+    }
+
+    function isValidTrackingStatus(value) {
+      return value is string && value in ['PLANNING', 'WATCHING', 'COMPLETED', 'ON_HOLD', 'DROPPED'];
+    }
+
+    function isValidSourceType(value) {
+      return value is string && value in [
+        'STREMIO_ADDON', 'IPTV_M3U', 'XTREAM_CODES', 'JELLYFIN',
+        'PLEX', 'WEBDAV', 'RADIO_RSS', 'DIRECT_STREAM', 'REPO_PREVIEW'
+      ];
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 30 &&
+             data.avatarKey is string && data.avatarKey.size() >= 1 && data.avatarKey.size() <= 40 &&
+             data.kidsMode is bool &&
+             (!('pinCode' in data) || data.pinCode == null || (data.pinCode is string && data.pinCode.size() <= 4)) &&
+             data.preferredAudioLang is string && data.preferredAudioLang.size() >= 1 && data.preferredAudioLang.size() <= 16 &&
+             data.preferredSubLang is string && data.preferredSubLang.size() >= 1 && data.preferredSubLang.size() <= 16 &&
+             data.autoDeleteHours is int && data.autoDeleteHours >= 0 && data.autoDeleteHours <= 720 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWatchlistItem(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.profileId is string && data.profileId.size() >= 1 && data.profileId.size() <= 128 &&
+             data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 128 &&
+             isValidMediaType(data.mediaType) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.posterUrl is string && data.posterUrl.size() <= 1000 &&
+             data.backdropUrl is string && data.backdropUrl.size() <= 1000 &&
+             data.year is string && data.year.size() <= 16 &&
+             data.rating is number && data.rating >= 0 && data.rating <= 10 &&
+             isValidTrackingStatus(data.trackingStatus) &&
+             data.favorite is bool &&
+             data.episodesWatched is int && data.episodesWatched >= 0 && data.episodesWatched <= 10000 &&
+             data.totalEpisodes is int && data.totalEpisodes >= 0 && data.totalEpisodes <= 10000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWatchProgress(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.profileId is string && data.profileId.size() >= 1 && data.profileId.size() <= 128 &&
+             data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 128 &&
+             isValidMediaType(data.mediaType) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.episodeTitle is string && data.episodeTitle.size() <= 200 &&
+             data.posterUrl is string && data.posterUrl.size() <= 1000 &&
+             data.backdropUrl is string && data.backdropUrl.size() <= 1000 &&
+             data.seasonNumber is int && data.seasonNumber >= 0 && data.seasonNumber <= 500 &&
+             data.episodeNumber is int && data.episodeNumber >= 0 && data.episodeNumber <= 10000 &&
+             data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 86400000 &&
+             data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 86400000 &&
+             data.streamUrl is string && data.streamUrl.size() <= 2000 &&
+             data.sourceLabel is string && data.sourceLabel.size() <= 120 &&
+             data.completed is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMediaSourceConfig(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             isValidSourceType(data.sourceType) &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 2000 &&
+             data.description is string && data.description.size() <= 300 &&
+             data.enabled is bool &&
+             data.priority is int && data.priority >= 0 && data.priority <= 100 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      match /profiles/{profileId} {
+        allow get: if isOwner(userId) && isValidId(profileId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(profileId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'avatarKey', 'kidsMode',
+                           'preferredAudioLang', 'preferredSubLang',
+                           'autoDeleteHours', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'avatarKey', 'kidsMode', 'pinCode',
+                           'preferredAudioLang', 'preferredSubLang',
+                           'autoDeleteHours', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidUserProfile(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(profileId) &&
+                         isValidUserProfile(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'avatarKey', 'kidsMode', 'pinCode',
+                           'preferredAudioLang', 'preferredSubLang',
+                           'autoDeleteHours', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(profileId);
+      }
+
+      match /watchlist/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'profileId', 'mediaId', 'mediaType', 'title',
+                           'posterUrl', 'backdropUrl', 'year', 'rating',
+                           'trackingStatus', 'favorite', 'episodesWatched',
+                           'totalEpisodes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'profileId', 'mediaId', 'mediaType', 'title',
+                           'posterUrl', 'backdropUrl', 'year', 'rating',
+                           'trackingStatus', 'favorite', 'episodesWatched',
+                           'totalEpisodes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidWatchlistItem(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidWatchlistItem(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().profileId == existing().profileId &&
+                         incoming().mediaId == existing().mediaId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'posterUrl', 'backdropUrl', 'year', 'rating',
+                           'trackingStatus', 'favorite', 'episodesWatched',
+                           'totalEpisodes', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /progress/{progressId} {
+        allow get: if isOwner(userId) && isValidId(progressId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(progressId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'profileId', 'mediaId', 'mediaType', 'title',
+                           'episodeTitle', 'posterUrl', 'backdropUrl',
+                           'seasonNumber', 'episodeNumber', 'positionMs',
+                           'durationMs', 'streamUrl', 'sourceLabel',
+                           'completed', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'profileId', 'mediaId', 'mediaType', 'title',
+                           'episodeTitle', 'posterUrl', 'backdropUrl',
+                           'seasonNumber', 'episodeNumber', 'positionMs',
+                           'durationMs', 'streamUrl', 'sourceLabel',
+                           'completed', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidWatchProgress(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(progressId) &&
+                         isValidWatchProgress(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().profileId == existing().profileId &&
+                         incoming().mediaId == existing().mediaId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'episodeTitle', 'posterUrl', 'backdropUrl',
+                           'seasonNumber', 'episodeNumber', 'positionMs',
+                           'durationMs', 'streamUrl', 'sourceLabel',
+                           'completed', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(progressId);
+      }
+
+      match /sources/{sourceId} {
+        allow get: if isOwner(userId) && isValidId(sourceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sourceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'sourceType', 'url', 'description',
+                           'enabled', 'priority', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'sourceType', 'url', 'description',
+                           'enabled', 'priority', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMediaSourceConfig(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sourceId) &&
+                         isValidMediaSourceConfig(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'sourceType', 'url', 'description',
+                           'enabled', 'priority', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(sourceId);
+      }
+    }
+  }
+}
